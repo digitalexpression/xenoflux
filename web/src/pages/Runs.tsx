@@ -366,7 +366,7 @@ export function RunReview() {
               </li>
             ))}</ul>
           </WarningAlert> : null}
-          {!data.blocked ? <div className="run-action-bar"><Link className="btn" to="/runs/new">Back to edit</Link>{startButton}</div> : null}
+          {!data.blocked ? <div className="run-action-bar" data-sticky={Boolean(startButton && !projectTrust.length) || undefined}><Link className="btn" to="/runs/new">Back to edit</Link>{startButton}</div> : null}
         </>
       ) : null}
       </div>
@@ -478,6 +478,7 @@ export function RunProgress() {
     }
   }
   if (!info?.features.runs) return <NotInThisBuild />;
+  const waitingSides = data?.columns.filter(column => data.pendingRequests?.some(request => request.side === column.side)) ?? [];
   return (
     <Page current="activity" title="Run progress">
       {loadError && !data ? <LoadError error={loadError} onRetry={() => void readRun(id)} /> : null}
@@ -495,11 +496,23 @@ export function RunProgress() {
             {data.elapsed ? <p className="text-ui tabular-nums">{data.elapsed}</p> : null}
             {pollError ? <ErrorPanel title="Couldn’t refresh progress" actions={<Button disabled={busy} onClick={() => void readRun(id)}>Retry read</Button>}>{pollError} The last confirmed run state remains shown.</ErrorPanel> : null}
             {actionError ? <ErrorPanel title="Action failed" actions={<Button onClick={() => setActionError(null)}>Dismiss</Button>}>{actionError}</ErrorPanel> : null}
+            {waitingSides.length ? <div className="flex flex-wrap items-center gap-2" role="group" aria-label="Pending input">
+              <StatusBadge status="warning">Input needed</StatusBadge>
+              {waitingSides.map(column => <a className="text-ui" key={column.side} href={`#run-side-${column.side}`}>
+                {column.side === 'a' ? 'Left' : 'Right'} · {column.profile}
+              </a>)}
+            </div> : null}
+            {data.recovery ? (
+              <WarningAlert title="Before changing anything, here’s what tidying up would do:" actions={<><Button variant="primary" busy={busy} busyLabel="Tidying up…" onClick={() => void act('recover')}>Tidy up and keep the record</Button><Link className="btn" to="/activity">Back to Activity</Link></>}>
+                <ul className="list-disc pl-5">{data.recovery.facts.map(fact => <li key={fact}>{fact}</li>)}</ul>
+              </WarningAlert>
+            ) : null}
+            {data.reportHref ? <div><Link className="btn btn-primary" to={data.reportHref}>{['finished', 'finished-partial', 'check-failed'].includes(data.state) ? 'Open the report' : 'Open the partial report'}</Link></div> : null}
             {running && data.timeUsed !== null ? <div className="progress-track" role="progressbar" aria-label="Time used of the overall limit" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(data.timeUsed * 100)}>
               <div className="progress-fill" style={{ width: `${Math.round(data.timeUsed * 100)}%` }} /></div> : null}
             <div className="run-progress-sides">
               {data.columns.map(column => (
-                <section key={column.side} className="run-progress-side" aria-label={`${column.side === 'a' ? 'Left' : 'Right'} · ${column.profile}`}>
+                <section key={column.side} id={`run-side-${column.side}`} tabIndex={-1} className="run-progress-side scroll-mt-4" aria-label={`${column.side === 'a' ? 'Left' : 'Right'} · ${column.profile}`}>
                   <div className="flex flex-wrap justify-between gap-2"><SideText side={column.side}>{column.side === 'a' ? 'Left' : 'Right'} · {column.profile}</SideText><span className="flex flex-wrap items-center gap-2">{!running ? <span className="hint">Last recorded state</span> : null}<span className="badge">{column.state}</span></span></div>
                   {data.pendingRequests?.filter(request => request.side === column.side).map((request, index) =>
                     <NativeReviewRequest key={request.requestId} request={request} busy={busy || index !== 0} onRespond={response => respond(request.requestId, response)} />)}
@@ -517,16 +530,10 @@ export function RunProgress() {
               ))}
             </div>
             {data.sofar ? <p className="hint">{data.sofar}</p> : null}
-            {data.recovery ? (
-              <WarningAlert title="Before changing anything, here’s what tidying up would do:" actions={<><Button variant="primary" busy={busy} busyLabel="Tidying up…" onClick={() => void act('recover')}>Tidy up and keep the record</Button><Link className="btn" to="/">Not now</Link></>}>
-                <ul className="list-disc pl-5">{data.recovery.facts.map(fact => <li key={fact}>{fact}</li>)}</ul>
-              </WarningAlert>
-            ) : null}
-            {data.reportHref ? <div><Link className="btn btn-primary" to={data.reportHref}>{['finished', 'finished-partial', 'check-failed'].includes(data.state) ? 'Open the report' : 'Open the partial report'}</Link></div> : null}
             {running ? (
               confirmCancel ? (
                 <WarningAlert live title="Cancel the run?" actions={<><Button variant="destructive" busy={busy} busyLabel="Cancelling…" onClick={() => void act('cancel')}>Cancel the run</Button><Button onClick={() => setConfirmCancel(false)}>Keep running</Button></>}>
-                  Cancelling stops the working profile now and keeps what was recorded, marked partial. A profile that already finished stays complete.
+                  Cancelling stops any work still running and keeps the recorded evidence. A profile that already finished stays complete.
                 </WarningAlert>
               ) : (
                 <div className="flex flex-wrap items-center gap-3">

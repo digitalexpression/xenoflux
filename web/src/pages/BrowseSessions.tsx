@@ -1,34 +1,25 @@
-import { useEffect, useId, useState } from 'react';
-import { Check, Plus } from 'lucide-react';
+import { useState } from 'react';
+import { Minus, Plus } from 'lucide-react';
 import { Link } from 'react-router';
-import { apiGet, apiPost } from '@/api/client';
-import type { ClientActionResult, SessionsView, StatusKind } from '@/api/types';
+import { apiPost } from '@/api/client';
+import type { ClientActionResult, StatusKind } from '@/api/types';
 import { InspectSessionButton } from '@/components/inspect-session-button';
-import { Disclosure, SegmentedControl } from '@/components/controls';
+import { SessionFilters, useSessionFilters } from '@/components/session-filters';
 import { Loading, LoadError, Page, PageTitle, useInfo } from '@/components/layout';
-import { InfoNotice, SimulatedNote } from '@/components/notices';
+import { SimulatedNote } from '@/components/notices';
 import { Button } from '@/components/ui/button';
-import { useResource } from '@/lib/useResource';
 import { cn } from '@/lib/cn';
 import { toggleTray, trayFull, traySide, useTray } from '@/lib/tray';
-
-type Client = '' | 'cli' | 'desktop';
 
 /** The library of recorded sessions: find one, inspect it, or put two in the comparison tray. */
 export function BrowseSessions() {
   const info = useInfo();
-  const [query, setQuery] = useState('');
-  const [debounced, setDebounced] = useState('');
-  const [profile, setProfile] = useState('');
-  const [client, setClient] = useState<Client>('');
   const tray = useTray();
   const full = trayFull(tray);
   const [message, setMessage] = useState<{ status: StatusKind; text: string } | null>(null);
-  const searchId = useId(), profileId = useId();
-  useEffect(() => { const timer = window.setTimeout(() => setDebounced(query), 250); return () => window.clearTimeout(timer); }, [query]);
-  const view = useResource(() => apiGet<SessionsView>('/api/sessions', { query: debounced, profile, client }), JSON.stringify([debounced, profile, client]));
+  const filters = useSessionFilters();
+  const { view, filtered } = filters;
   const rows = view.data?.sessions ?? [];
-  const filtered = Boolean(debounced || profile || client);
 
   async function resume(key: string, profileName: string, client: string) {
     try {
@@ -43,27 +34,7 @@ export function BrowseSessions() {
         actions={<Link className="btn" to="/sessions/native">Choose a session by profile</Link>} />
       {info?.mode === 'demo' ? <SimulatedNote /> : null}
       {message ? <div role="status" className={message.status === 'error' ? 'alert-error' : message.status === 'success' ? 'alert-success' : 'notice'}>{message.text}</div> : null}
-      {view.data?.partial ? (
-        <InfoNotice title="Partly listed"><p>{view.data.partial.text}</p>
-          <Disclosure label="How to allow access" expandedLabel="Hide how to allow access"><p>{view.data.partial.help}</p></Disclosure></InfoNotice>
-      ) : null}
-      <div className="flex flex-wrap items-end gap-4">
-        <div className="flex-1 min-w-[220px]">
-          <label htmlFor={searchId} className="field-label">Search title or project</label>
-          <input id={searchId} type="search" className="input" value={query} onChange={event => setQuery(event.target.value)} />
-        </div>
-        <div className="min-w-[180px]">
-          <label htmlFor={profileId} className="field-label">Profile</label>
-          <select id={profileId} className="input" value={profile} onChange={event => setProfile(event.target.value)}>
-            <option value="">All profiles</option>
-            {view.data?.profiles.map(name => <option key={name} value={name}>{name}</option>)}
-          </select>
-        </div>
-        <div>
-          <span className="field-label">Codex surface</span>
-          <SegmentedControl label="Client" value={client} onChange={setClient} options={[{ value: '', label: 'All' }, { value: 'cli', label: 'CLI' }, { value: 'desktop', label: 'Desktop' }]} />
-        </div>
-      </div>
+      <SessionFilters filters={filters} />
       {view.error ? <LoadError error={view.error} onRetry={view.reload} /> : null}
       {view.loading && !view.data ? <Loading label="Reading sessions…" /> : null}
       {view.data ? (
@@ -79,6 +50,8 @@ export function BrowseSessions() {
               {rows.map(row => {
                 const side = traySide(tray, row.key);
                 const who = `${row.title} (${row.profile})`;
+                const comparisonAction = side === 'a' ? 'Remove from Left' : side === 'b' ? 'Remove from Right' : 'Add to comparison';
+                const Icon = side ? Minus : Plus;
                 return (
                   <li key={row.key} className="session-row" data-side={side ?? undefined}>
                     <div className="session-row-main">
@@ -93,9 +66,9 @@ export function BrowseSessions() {
                     <div className="session-row-actions">
                       <InspectSessionButton selection={{ key: row.key }} label="Inspect" ariaLabel={`Inspect ${row.title}`} />
                       <Button aria-pressed={Boolean(side)} disabled={full && !side} aria-describedby={full && !side ? 'tray-full' : undefined}
-                        aria-label={side ? `Remove ${who} from the comparison` : `Add ${who} to the comparison`} onClick={() => toggleTray(row)}>
-                        {side ? <Check size={14} aria-hidden="true" /> : <Plus size={14} aria-hidden="true" />}
-                        {side === 'a' ? 'Left' : side === 'b' ? 'Right' : 'Compare'}
+                        aria-label={`${comparisonAction} · ${who}`} onClick={() => toggleTray(row)}>
+                        <Icon data-icon="inline-start" aria-hidden="true" />
+                        {comparisonAction}
                       </Button>
                       {row.startedHere ? <Link className="btn" to={row.startedHere.reportHref}>Open its report</Link>
                         : info?.features.clientControls ? (
@@ -107,7 +80,7 @@ export function BrowseSessions() {
               })}
             </ul>
           ) : filtered ? (
-            <div className="p-4 flex flex-col gap-2 items-start"><p>No sessions match.</p><Button onClick={() => { setQuery(''); setProfile(''); setClient(''); }}>Clear filters</Button></div>
+            <div className="p-4 flex flex-col gap-2 items-start"><p>No sessions match your search and filters.</p><Button onClick={filters.clearFilters}>Clear filters</Button></div>
           ) : (
             <div className="p-4 flex flex-col gap-2 items-start">
               <h3 className="text-body font-semibold">No sessions found yet</h3>

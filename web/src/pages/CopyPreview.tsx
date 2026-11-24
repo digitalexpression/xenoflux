@@ -62,7 +62,8 @@ function PlanView({ mode, target, from, item, skill, newName, client }: { mode: 
   const destination = data?.target ?? target;
   const clientName = data?.client === 'claude-code' ? 'Claude Code' : data?.client === 'copilot' ? 'Copilot CLI' : 'Codex';
   const empty = mode === 'create' && !data?.source;
-  const applyLabel = mode === 'copy' ? `Apply ${n} change${n === 1 ? '' : 's'} to ${destination}` : empty ? `Create ${destination}` : `Create ${destination} with ${n} item${n === 1 ? '' : 's'}`;
+  const applyLabel = mode === 'copy' ? `Apply ${n} change${n === 1 ? '' : 's'} to ${destination}`
+    : n ? `Create ${destination} with ${n} item${n === 1 ? '' : 's'}` : `Create ${destination} without copying`;
 
   const modeText = (value: number | null) => value === null ? null : value.toString(8).padStart(4, '0');
 
@@ -173,8 +174,13 @@ function PlanView({ mode, target, from, item, skill, newName, client }: { mode: 
                   {data.source ? <div><dt className="muted">From</dt><dd className="font-medium wrap-anywhere">{data.source}</dd></div> : null}
                   <div><dt className="muted">{mode === 'copy' ? 'Into' : 'Create'}</dt><dd className="font-medium wrap-anywhere">{destination} · {clientName}</dd></div>
                 </dl>
-                {!empty ? <><p className="text-ui" role="status">{n} of {data.items.length} items selected</p>
-                  {n ? <ul className="copy-chosen text-ui">{chosen.map(entry => <li key={entry.id} className="wrap-anywhere">{entry.name}</li>)}</ul> : <p className="hint">Select the settings or packages to include. Inspect file changes before applying.</p>}</> : null}
+                {!empty ? <p className="text-ui" role="status">{n} of {data.items.length} items selected</p> : null}
+                {n ? <ul className="copy-chosen text-ui">{chosen.map(entry => <li key={entry.id} className="wrap-anywhere">
+                  <span className="font-medium">{entry.name}</span>
+                  <span className="hint block">{entry.change}</span>
+                </li>)}</ul> : mode === 'create'
+                  ? <p className="hint">The new profile will use {clientName} defaults.{empty ? '' : ' Choose items above to copy settings or packages.'}</p>
+                  : <p className="hint">Select the settings or packages to include. Inspect file changes before applying.</p>}
               <div className="flex flex-wrap items-center gap-3">
                 {data.blocked ? null : (
                   <Button variant="primary" disabled={mode === 'copy' && !n} busy={busy} busyLabel={mode === 'copy' ? 'Applying…' : 'Creating…'} onClick={() => void apply()}

@@ -42,7 +42,7 @@ export function Landing() {
             <li><ActionLink to="/compare/setups" title="Choose two profiles" icon={Columns2}
               description="Compare current settings, skills and integrations." /></li>
             <li><ActionLink to="/profiles" title="Inspect a setup" icon={ScanSearch}
-              description="Read one profile’s current setup." /></li>
+              description="In Profiles, open Details on a profile and choose Inspect setup." /></li>
           </ul>
           {setupStatus ? <p className="landing-group-note meta"><LockKeyhole size={14} aria-hidden="true" /> {setupStatus}</p> : null}
         </section>

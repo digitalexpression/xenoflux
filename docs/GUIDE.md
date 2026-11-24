@@ -290,12 +290,13 @@ event for its retained content and source reference. Available compaction marker
 and summaries link to their events; absent summaries do not prove scope loss.
 Today's setup is a separate snapshot, never a substitute for historical context.
 
-Use **Overview**, **Activity**, **Harness**, **Context**, **Usage**, **Outcome**
-and **Source** to read one kind of evidence at a time. The selected section stays
-in the address for reload and Back. Activity keeps its event selection and search
-when you switch sections. Source holds the detailed coverage, identity and limits.
+Use **Grouped evidence** or **Session replay**. Within the evidence, choose
+**Overview**, **Harness**, **Context**, **Usage**, **Outcome** or **Source**.
+The selected section stays in the address for reload and Back. Replay keeps its
+event selection and search when you switch sections. Source holds the detailed
+coverage, identity and limits.
 Overview and Context show the first retained user message where available; earlier
-messages may be missing. Its source link opens the recorded event in Activity.
+messages may be missing. Its source link opens the recorded event in Session replay.
 
 On a comparison report, choose **Inspect session** on either side to inspect its
 retained capture. Owned captures and historical imports keep their own coverage
@@ -318,9 +319,11 @@ cannot fill both sides.
 
 ## Compare existing sessions
 
-On **Sessions**, choose **Compare** beside two sessions. The sidebar keeps the pair
-while you search or open other pages; **Compare…** continues to the picker, where
-you can also select both. The first is the left side and **Swap sides** reverses them.
+On **Sessions**, choose **Add to comparison** beside two sessions. The sidebar keeps
+the pair while you search or open other pages. **Compare…** continues to the picker,
+where you can also select both. Narrow windows show a compact comparison tray link
+with the selection count. The first selection is the left side and **Swap sides**
+reverses them.
 For different profiles/clients, use **Choose recent sessions by profile**, select
 each profile and **List recent sessions**. Changed context needs a fresh selection.
 Managed Copilot listing uses its first saved project or the profile's private workspace.
@@ -336,14 +339,16 @@ so native histories are no longer needed. Raw transcripts remain private.
 
 ## Read and export a report
 
-Comparison reports are designed for desktop windows at least 1280 CSS pixels wide.
-**Grouped evidence** leads with Run facts. Expand **Time and tokens**, **Outcome**,
-or **Conditions and coverage** for more detail. **Review** and **Export report**
+Comparison reports stack the paired sections in narrow windows. **Grouped evidence**
+leads with completion, verification and coverage, then Run facts. Expand **Time and
+tokens**, **Outcome**, or **Conditions and coverage** for more detail. **Review** and **Export report**
 remain above the evidence. Technical session details stay in each side's **Details**.
 
 **Session replay** stacks the profiles' event maps and gives each retained
 subagent a lane beneath its recorded parent. Choose **Elapsed time** or **Event
-order** for the map. Choose a stop to open its event. **Compact** lists the events
+order** for the map. Use the arrow keys to move between stops and Enter to inspect.
+**Show in conversation** moves focus from the inspector to the selected event.
+**Compact** lists the events
 as rows, and **Chat** shows the messages as conversation bubbles. Both views keep
 the selected event and search.
 

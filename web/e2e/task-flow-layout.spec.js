@@ -47,6 +47,8 @@ for (const theme of ['light', 'dark']) {
       const requestedFiles = 'src/date.js\nsrc/parsers/**/*.js';
       await files.fill(requestedFiles);
       await page.getByRole('navigation', { name: 'Preparation stages' }).getByRole('link', { name: 'Two setups' }).click();
+      await expect(page.getByRole('table', { name: 'Left and Right setup settings' }).getByRole('columnheader', { name: 'Left', exact: true })).toBeVisible();
+      await expect(page.getByText('Both tasks run in parallel.', { exact: true })).toBeVisible();
       await expect(task).toHaveValue('Compare the date parser with the same committed source.');
       await page.getByRole('navigation', { name: 'Preparation stages' }).getByRole('link', { name: 'Task and source' }).click();
       await page.screenshot({ path: testInfo.outputPath(`preparation-${theme}.png`), fullPage: true });
@@ -60,6 +62,7 @@ for (const theme of ['light', 'dark']) {
       await page.screenshot({ path: testInfo.outputPath(`review-${theme}.png`), fullPage: true });
       await page.setViewportSize({ width: 320, height: 900 });
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await expect(page.getByRole('button', { name: 'Start 2 model runs', exact: true })).toBeInViewport();
       await page.setViewportSize({ width: 1440, height: 900 });
       await page.getByRole('link', { name: 'Edit the two setups', exact: true }).click();
       await expect(task).toHaveValue('Compare the date parser with the same committed source.');
@@ -85,6 +88,7 @@ for (const theme of ['light', 'dark']) {
       await page.getByRole('link', { name: `Open progress for ${job.task}`, exact: true }).click();
       await expect(page.getByRole('heading', { name: 'Left needs your input; Right has not started' })).toBeVisible();
       await expect(page.getByRole('progressbar')).toHaveCount(0);
+      await expect(page.getByRole('link', { name: 'Left · baseline', exact: true })).toHaveAttribute('href', '#run-side-a');
       await expect(page.getByRole('button', { name: 'Allow once', exact: true })).toBeVisible();
       expect(responses).toHaveLength(0);
       await page.screenshot({ path: testInfo.outputPath(`waiting-${theme}.png`), fullPage: true });

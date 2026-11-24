@@ -28,6 +28,7 @@ for (const theme of ['light', 'dark']) {
       ['profile-creation', '/profiles/new?name=visual-profile&client=codex', 'profiles'],
       ['task-preparation', '/runs/new', 'compare'], ['activity', '/activity', 'activity'],
       ['comparison-report', '/reports/demo-run', 'compare'],
+      ['comparison-replay', '/reports/demo-run#report-activity', 'compare'],
       ['reviews', '/reports/demo-run/reviews', 'compare'],
       ['export', '/reports/demo-run/export', 'compare'], ['saved-reports', '/reports/open', 'open'],
       ['not-found', '/missing-page', null],
@@ -44,7 +45,7 @@ for (const theme of ['light', 'dark']) {
         const heading = page.getByRole('heading', { level: 1 });
         await expect(heading).toHaveCount(1);
         await expect(heading).toBeVisible();
-        await expect(heading).toBeFocused();
+        if (!path.includes('#')) await expect(heading).toBeFocused();
         await expect(page.getByRole('alert')).toHaveCount(0);
         if (current === 'activity') await expect(page.getByRole('link', { name: 'Activity', exact: true })).toHaveAttribute('aria-current', 'page');
         else if (current) await expect(page.getByRole('navigation', { name: 'Primary', exact: true }).getByRole('link', { name: navigation[current], exact: true }), name).toHaveAttribute('aria-current', 'page');
@@ -54,7 +55,7 @@ for (const theme of ['light', 'dark']) {
         await page.evaluate(() => document.fonts.ready);
         await page.evaluate(() => window.scrollTo({ top: 0, left: 0, behavior: 'instant' }));
         await page.screenshot({ path: testInfo.outputPath(`${name}-${theme}.png`), animations: 'disabled' });
-        if (['comparisons', 'native-inspection', 'skill-package'].includes(name)) {
+        if (['comparisons', 'native-inspection', 'skill-package', 'comparison-report', 'comparison-replay'].includes(name)) {
           await page.setViewportSize({ width: 320, height: 900 });
           expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), `${name} narrow`).toBe(true);
           await page.screenshot({ path: testInfo.outputPath(`${name}-narrow-${theme}.png`), fullPage: true, animations: 'disabled' });
@@ -73,3 +74,33 @@ for (const theme of ['light', 'dark']) {
     } finally { await page.close(); await server.close(); }
   });
 }
+
+test('narrow navigation summarizes the active job and selected pair without covering the page', async ({ browser }) => {
+  const demo = createDemoProvider();
+  const task = 'An active comparison with a long title that should stay in Activity';
+  const job = { id: 'active-run', kind: 'comparison', task, profiles: ['baseline', 'strict-review'], href: '/runs/active-run' };
+  const provider = { ...demo, info: async () => ({ ...await demo.info(), activeJobs: [job] }) };
+  const server = await startUiServer({ provider, staticRoot: resolve('dist/ui') });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  try {
+    await page.goto(server.launchUrl);
+    await page.goto(`${server.origin}/sessions`);
+    await page.getByRole('button', { name: 'Add to comparison · Fix the flaky date-parsing test (strict-review)', exact: true }).click();
+    await page.getByRole('button', { name: 'Add to comparison · Add CSV export to the report (baseline)', exact: true }).click();
+    await expect(page.getByRole('region', { name: 'Comparison', exact: true })).toBeVisible();
+    await expect(page.locator('#app-sidebar').getByText(task, { exact: false })).toBeVisible();
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    const sidebar = page.locator('#app-sidebar');
+    await expect(sidebar.getByText(task, { exact: false })).toBeHidden();
+    await expect(sidebar.getByRole('link', { name: 'Activity', exact: true })).toHaveAccessibleDescription('1 job in progress');
+    const compactTray = sidebar.getByRole('link', { name: 'Comparison tray', exact: true });
+    await expect(compactTray).toHaveAccessibleDescription('Two sessions selected');
+    const heading = await page.getByRole('heading', { name: 'Sessions', exact: true }).boundingBox();
+    expect(heading.y).toBeLessThan(260);
+    await compactTray.click();
+    const pair = page.getByRole('region', { name: 'Your comparison', exact: true });
+    await expect(pair).toContainText('Fix the flaky date-parsing test');
+    await expect(pair).toContainText('Add CSV export to the report');
+  } finally { await page.close(); await server.close(); }
+});

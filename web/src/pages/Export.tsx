@@ -56,34 +56,6 @@ function ExportView({ reportRef: ref, prepareReview }: { reportRef: string; prep
                 <h2 id="never" className="text-body font-semibold">Never included</h2>
                 <ul className="text-ui list-disc pl-5">{data.neverIncluded.map(item => <li key={item}>{item}</li>)}</ul>
               </section>
-              <section className="export-section flex flex-col gap-3" aria-labelledby="optional">
-                <h2 id="optional" className="text-body font-semibold">Off unless you choose it</h2>
-                {data.contentFiles.length ? (
-                  <>
-                    <label className="flex gap-3 items-start text-ui">
-                      <input type="checkbox" checked={includeContent} onChange={event => setIncludeContent(event.target.checked)} aria-describedby={contentId} disabled={busy || Boolean(result)} />
-                      <span><span className="font-medium">Include setup file text</span><br /><span id={contentId} className="muted">Adds the text of changed instructions and skills. Both files follow this choice.</span></span>
-                    </label>
-                    {includeContent ? (
-                      <WarningAlert title={`Adds text from ${data.contentFiles.length} ${data.contentFiles.length === 1 ? 'file' : 'files'}`}>
-                        <p className="font-mono wrap-anywhere">{data.contentFiles.join(' · ')}</p>
-                        <p>Secret values stay hidden. Read the files and remove anything private before sharing them.</p>
-                      </WarningAlert>
-                    ) : null}
-                  </>
-                ) : <p className="hint">This report has no setup file text to add.</p>}
-              </section>
-              {data.replayAvailable ? <section className="export-section flex flex-col gap-3" aria-labelledby="replay-content">
-                <h2 id="replay-content" className="text-body font-semibold">Recorded content</h2>
-                <label className="flex gap-3 items-start text-ui">
-                  <input type="checkbox" checked={includeReplayContent} onChange={event => setIncludeReplayContent(event.target.checked)} disabled={busy || Boolean(result)} aria-describedby={`${contentId}-replay`} />
-                  <span><span className="font-medium">Include recorded messages and tool content</span><br /><span id={`${contentId}-replay`} className="muted">Off by default. Includes captured message bodies, tool inputs and results, retained check commands and output, and captured task-end patch text.</span></span>
-                </label>
-                {includeReplayContent ? <WarningAlert title="Review replay content before sharing">
-                  <p>Recorded messages, prompts, tool arguments, check commands, output and file paths may contain private information. Captured content limits and omissions remain visible. Read both exported files before sharing them.</p>
-                </WarningAlert> : null}
-                {!includeReplayContent ? <p className="hint">Events, relationships, timestamps, source references and content omission states remain in the export.</p> : null}
-              </section> : null}
               {prepareReview ? <InfoNotice title="Choose what the reviewer can inspect">
                 <p>Event references and evidence metadata remain in the packet. Recorded message and tool content is off by default. Include it only if the reviewer needs those details, then inspect the saved files before sharing.</p>
               </InfoNotice> : null}
@@ -95,12 +67,35 @@ function ExportView({ reportRef: ref, prepareReview }: { reportRef: string; prep
             <aside className="export-save panel flex flex-col gap-4" aria-labelledby="save-to">
               <h2 id="save-to" className="text-body font-semibold">Save to</h2>
               <p className="font-mono text-ui wrap-anywhere">{result?.folder ?? data.folder}</p>
-              <ul className="font-mono text-ui list-none p-0">{(result?.files ?? data.files).map(file => <li key={file} className="wrap-anywhere">{file}</li>)}</ul>
-              {!result ? <dl className="export-inclusion text-ui" aria-label="Export content choice">
-                <div><dt>Setup file text</dt><dd className="font-medium">{data.contentFiles.length ? includeContent ? 'Included' : 'Not included' : 'None available'}</dd></div>
-                <div><dt>Recorded messages and tool content</dt><dd className="font-medium">{data.replayAvailable ? includeReplayContent ? 'Included' : 'Not included' : 'None available'}</dd></div>
-              </dl> : null}
-              <p className="hint">Keep both files together. The Markdown file starts with the same note.</p>
+              <ul className="text-ui list-none p-0 flex flex-col gap-2">{(result?.files ?? data.files).map(file => <li key={file} className="wrap-anywhere">
+                <span className="hint block">{file.endsWith('.md') ? 'Markdown report' : 'Xenoflux report file'}</span>
+                <code className="font-mono">{file}</code>
+              </li>)}</ul>
+              <p className="hint">Keep both files together. Use the JSON file to reopen the report in Xenoflux.</p>
+              {!result && (data.contentFiles.length > 0 || data.replayAvailable) ? (
+                <section className="export-inclusion" aria-labelledby="optional-content">
+                  <h3 id="optional-content" className="text-body font-semibold">Optional content</h3>
+                  {data.contentFiles.length ? <>
+                    <label className="flex gap-3 items-start text-ui">
+                      <input type="checkbox" checked={includeContent} onChange={event => setIncludeContent(event.target.checked)} aria-describedby={contentId} disabled={busy} />
+                      <span><span className="font-medium">Include setup file text</span><br /><span id={contentId} className="muted">Adds changed instructions and skills to both files.</span></span>
+                    </label>
+                    {includeContent ? <WarningAlert title={`Adds text from ${data.contentFiles.length} ${data.contentFiles.length === 1 ? 'file' : 'files'}`}>
+                      <p className="font-mono wrap-anywhere">{data.contentFiles.join(' · ')}</p>
+                      <p>Secret values stay hidden. Read the files and remove anything private before sharing them.</p>
+                    </WarningAlert> : null}
+                  </> : null}
+                  {data.replayAvailable ? <>
+                    <label className="flex gap-3 items-start text-ui">
+                      <input type="checkbox" checked={includeReplayContent} onChange={event => setIncludeReplayContent(event.target.checked)} disabled={busy} aria-describedby={`${contentId}-replay`} />
+                      <span><span className="font-medium">Include recorded messages and tool content</span><br /><span id={`${contentId}-replay`} className="muted">Adds captured messages, tool inputs and results, checks, and task-end patches.</span></span>
+                    </label>
+                    {includeReplayContent ? <WarningAlert title="Review replay content before sharing">
+                      <p>Recorded messages, prompts, tool arguments, check commands, output and file paths may contain private information. Captured content limits and omissions remain visible. Read both exported files before sharing them.</p>
+                    </WarningAlert> : <p className="hint">Event references, timestamps, relationships, and omission states are always included.</p>}
+                  </> : null}
+                </section>
+              ) : null}
               {error ? <ErrorPanel title="Not saved">{error}</ErrorPanel> : null}
               {result ? (
                 <div ref={saved} tabIndex={-1} className="export-saved flex flex-col gap-3" role="status" aria-label="Report saved">

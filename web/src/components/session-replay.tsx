@@ -6,7 +6,7 @@ import { Trace, TraceLine, TraceIcon, TraceTitle, TraceDescription } from '@/com
 import { Marker, MarkerContent } from '@/components/ui/marker';
 import { MessageScrollerProvider, MessageScroller, MessageScrollerViewport, MessageScrollerContent, MessageScrollerItem, MessageScrollerButton } from '@/components/ui/message-scroller';
 import { Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription } from '@/components/ui/sheet';
-import type { ReactNode, Ref } from 'react';
+import type { KeyboardEvent, ReactNode, Ref } from 'react';
 import type { ReplayEvent, ReplaySession, SessionReplay } from '@/api/types';
 import { Button } from '@/components/ui/button';
 import { InfoNotice } from '@/components/notices';
@@ -167,6 +167,18 @@ function stackedSessions(sessions: ReplaySession[]) {
   return ordered;
 }
 
+function moveMapFocus(event: KeyboardEvent<HTMLButtonElement>) {
+  const { key, currentTarget } = event;
+  const direction = key === 'ArrowRight' || key === 'ArrowDown' ? 1 : key === 'ArrowLeft' || key === 'ArrowUp' ? -1 : 0;
+  if (!direction && key !== 'Home' && key !== 'End') return;
+  const stops = Array.from(currentTarget.closest('[data-replay-map]')?.querySelectorAll<HTMLButtonElement>('[data-replay-stop]') ?? []);
+  const index = stops.indexOf(currentTarget);
+  if (index < 0) return;
+  event.preventDefault();
+  const next = key === 'Home' ? 0 : key === 'End' ? stops.length - 1 : index + direction;
+  stops[next]?.focus();
+}
+
 function TreeSession({ side, session, rootId, name, search, hasMatches, onAgent, axis, presentation, children, selectedKey, visibleKeys, onSelect, onMove }:
   { side: Side; session: ReplaySession; rootId: string; name: string; search: string; hasMatches: boolean; onAgent: (trigger: HTMLButtonElement) => void; axis: ReplayClock | null; presentation: ReplayPresentation; children: ReactNode; selectedKey: string;
     visibleKeys: Set<string>; onSelect: (event: ReplayEvent, session: ReplaySession, inspect?: boolean) => void; onMove: (delta: number) => void }) {
@@ -272,9 +284,9 @@ export interface ReplayHandle {
   openSourceEvent: (side: Side, sessionId: string, eventId: string) => void;
 }
 
-export function SessionReplayView({ sides, ref, visible = true, workspace, onReturnToReport }: {
+export function SessionReplayView({ sides, ref, visible = true, workspace, onReturnToEvidence }: {
   sides: [ReplaySide] | [ReplaySide, ReplaySide]; ref?: Ref<ReplayHandle>; visible?: boolean;
-  workspace?: 'stacked'; onReturnToReport?: (origin: HTMLButtonElement) => void;
+  workspace?: 'stacked'; onReturnToEvidence?: (origin: HTMLButtonElement) => void;
 }) {
   const single = sides.length === 1;
   const stacked = workspace === 'stacked';
@@ -284,12 +296,14 @@ export function SessionReplayView({ sides, ref, visible = true, workspace, onRet
   const [presentation, setPresentation] = useState<ReplayPresentation>(stacked ? 'compact' : 'chat');
   const [eventOrder, setEventOrder] = useState(false);
   const [sideSelections, setSideSelections] = useState<Record<Side, string>>({ a: '', b: '' });
+  const [mapFocus, setMapFocus] = useState<Record<Side, string>>({ a: '', b: '' });
   const [query, setQuery] = useState('');
   const [inspecting, setInspecting] = useState(false);
   const focusInspectorOnOpen = useRef(false);
   const [agentView, setAgentView] = useState<{ side: Side; sessionId: string } | null>(null);
   const [agentOrigin, setAgentOrigin] = useState<{ side: Side; sessionId: string } | null>(null);
   const agentTrigger = useRef<HTMLButtonElement | null>(null);
+  const mapTrigger = useRef<HTMLButtonElement | null>(null);
   const [reportOrigin, setReportOrigin] = useState<HTMLButtonElement | null>(null);
   const [navigation, setNavigation] = useState<Record<Side, ReplayLocation[]>>({ a: [], b: [] });
   const [revealedSides, setRevealedSides] = useState<Record<Side, boolean>>({ a: false, b: false });
@@ -360,12 +374,18 @@ export function SessionReplayView({ sides, ref, visible = true, workspace, onRet
 
   function select(event: ReplayEvent, session: ReplaySession, side: Side, inspect = false) {
     setAgentView(null);
-    if (inspect) { setInspecting(true); setAgentOrigin(null); setReportOrigin(null); }
+    if (inspect) {
+      setInspecting(true);
+      setAgentOrigin(null);
+      setReportOrigin(null);
+      mapTrigger.current = null;
+    }
     const key = `${side}:${session.id}:${event.id}`;
     setSelectedKey(key);
     setSideSelections(current => ({ ...current, [side]: key }));
   }
   function openAgent(sessionId: string, side: Side, trigger: HTMLButtonElement) {
+    mapTrigger.current = null;
     setReportOrigin(null);
     agentTrigger.current = trigger;
     setNavigation(current => ({ ...current, [side]: [] }));
@@ -388,6 +408,7 @@ export function SessionReplayView({ sides, ref, visible = true, workspace, onRet
     openEvent(side, evidence, trigger) {
       const row = all.find(row => row.side === side && row.session.id === evidence.sessionId && row.event.id === evidence.event.id);
       if (!row) return;
+      mapTrigger.current = null;
       focusInspectorOnOpen.current = true;
       setReportOrigin(trigger);
       setAgentView(null);
@@ -402,6 +423,7 @@ export function SessionReplayView({ sides, ref, visible = true, workspace, onRet
     openSourceEvent(side, sessionId, eventId) {
       const row = all.find(item => item.side === side && item.session.id === sessionId && item.event.id === eventId);
       if (!row) return;
+      mapTrigger.current = null;
       focusInspectorOnOpen.current = true;
       setReportOrigin(null);
       setAgentView(null);
@@ -548,15 +570,18 @@ export function SessionReplayView({ sides, ref, visible = true, workspace, onRet
         ]) ?? [])}</ul>
       </InfoNotice></details> : null}
       {!stacked ? <p className="hint">Select an agent name for its assignment, result and parent follow-up. Dots open individual events; the conversations below show every recorded event.</p> : null}
+      {all.length ? <p className="hint">Use arrow keys to move through each timeline. Press Enter to inspect the focused event.</p> : null}
       <div className={single || stacked ? "flex flex-col gap-3" : "report-sides"} role="group" aria-label="Session timelines">
         {sides.map(({ side, profile, replay }) => {
           const rootId = replay?.sessions.find(session => !session.parentId)?.id ?? replay?.sessions[0]?.id ?? '';
           const sideClock = clocks[side];
           const sideRows = all.filter(row => row.side === side);
+          const tabStop = sideRows.find(row => row.key === mapFocus[side])?.key
+            ?? sideRows.find(row => row.key === sideSelections[side])?.key ?? sideRows[0]?.key;
           const times = (sharedScale ? all : sideRows).flatMap(row => row.elapsedMs === null ? [] : [row.elapsedMs]);
           const axisStart = Math.min(0, ...times), axisEnd = Math.max(0, ...times);
           const axisSpan = Math.max(1, axisEnd - axisStart);
-          return <section key={side} className="panel replay-timeline flex flex-col gap-2" aria-label={single ? "Session timeline" : `${side === 'a' ? 'Left' : 'Right'} timeline`}>
+          return <section key={side} className="panel replay-timeline flex flex-col gap-2" data-replay-map aria-label={single ? "Session timeline" : `${side === 'a' ? 'Left' : 'Right'} timeline`}>
             {profileLabel(side, profile)}
             {replay ? <>
               <div className={stacked ? 'flex flex-wrap items-baseline gap-x-3 gap-y-1' : 'flex flex-col gap-2'}>
@@ -567,7 +592,8 @@ export function SessionReplayView({ sides, ref, visible = true, workspace, onRet
               {replay.sessions.length ? <ul className="list-none p-0 m-0 flex flex-col gap-3" aria-label={`${profile} recorded session lanes`}>
                 {(stacked ? stackedSessions(replay.sessions) : replay.sessions).map(session => {
                   const points = sideRows.filter(row => row.session.id === session.id);
-                  const timestamped = eventOrder ? [] : points.filter(row => row.elapsedMs !== null);
+                  const timestamped = eventOrder ? [] : points.filter(row => row.elapsedMs !== null)
+                    .sort((a, b) => (a.elapsedMs ?? 0) - (b.elapsedMs ?? 0));
                   const placement = stacked ? layOutTimedStops(timestamped, axisSpan) : undefined;
                   const timed = placement === null ? [] : timestamped;
                   const outsideScale = eventOrder || placement === null ? points : points.filter(row => row.elapsedMs === null);
@@ -598,15 +624,19 @@ export function SessionReplayView({ sides, ref, visible = true, workspace, onRet
                         style={{ left: ordered ? `calc((100% - 24px) * ${position})` : `clamp(0px, ${position * 100}%, calc(100% - 24px))`,
                           top: !ordered && placement ? (placement.layers.get(row.key) ?? 0) * 24 : undefined,
                           zIndex: !ordered && position === 0 ? 1 : undefined }}
-                        tabIndex={row.key === selectedKey ? 0 : -1}
-                        onKeyDown={event => { if (['ArrowDown', 'ArrowUp', 'ArrowRight', 'ArrowLeft'].includes(event.key)) { event.preventDefault(); move(event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : -1, true); } }}
+                        data-replay-stop tabIndex={row.key === tabStop ? 0 : -1}
+                        onFocus={() => setMapFocus(current => ({ ...current, [side]: row.key }))}
+                        onKeyDown={moveMapFocus}
                         aria-label={`${profile}: ${eventLabel(row.event)}, ${detail}`} aria-pressed={row.key === sideSelections[side]}
-                        onClick={() => {
+                        onClick={event => {
                           select(row.event, row.session, side, true);
-                          if (stacked) {
-                            if (!visibleKeys.has(row.key)) setRevealedSides(current => ({ ...current, [side]: true }));
-                            showInConversation(row.key);
+                          mapTrigger.current = event.currentTarget;
+                          if (!event.detail) {
+                            if (inspecting) document.getElementById(`${labelled}-inspector-title`)?.focus();
+                            else focusInspectorOnOpen.current = true;
                           }
+                          if (!visibleKeys.has(row.key)) setRevealedSides(current => ({ ...current, [side]: true }));
+                          if (stacked) showInConversation(row.key);
                         }} title={`${eventLabel(row.event)} · ${detail}`}><span aria-hidden="true" className="size-2 rounded-full" style={{ background: single ? "var(--color-link-focus)" : `var(--color-side-${side})`, boxShadow: row.key === sideSelections[side] ? '0 0 0 2px var(--color-text)' : undefined }} /></Button>;
                       })}
                     </div></div>)}
@@ -665,14 +695,19 @@ export function SessionReplayView({ sides, ref, visible = true, workspace, onRet
             if (focused instanceof HTMLElement && focused !== document.body
               && event.target instanceof HTMLElement && !event.target.contains(focused)) {
               setReportOrigin(null);
+              mapTrigger.current = null;
               return;
             }
             if (reportOrigin?.isConnected) {
-              if (onReturnToReport) onReturnToReport(reportOrigin);
+              if (onReturnToEvidence) onReturnToEvidence(reportOrigin);
               else reportOrigin.focus();
               setReportOrigin(null);
             }
             else if (agentView && agentTrigger.current?.isConnected) agentTrigger.current.focus();
+            else if (mapTrigger.current?.isConnected) {
+              mapTrigger.current.focus();
+              mapTrigger.current = null;
+            }
             else if (selected) focusEvent(selected.key);
           }}>
           <SheetHeader><SheetTitle id={`${labelled}-inspector-title`} tabIndex={-1}>{agentView ? 'Agent summary' : 'Event inspector'}</SheetTitle>
@@ -681,6 +716,13 @@ export function SessionReplayView({ sides, ref, visible = true, workspace, onRet
           {agentView && agentSummary ? <ReplayAgentPanel key={`${agentView.side}:${agentView.sessionId}`} name={names[agentView.side].get(agentView.sessionId) ?? 'Agent'} profile={sides.find(side => side.side === agentView.side)!.profile} summary={agentSummary} onOpen={openAgentEvidence} /> : selected ? <><div key={selected.key} className="replay-inspector-content flex flex-col gap-3">
             <p className="text-ui"><strong>{eventLabel(selected.event)}</strong> · {single ? selected.profile : selected.side === 'a' ? 'Left' : 'Right'} · {selectedTime ? <time dateTime={selected.event.timestamp!}>{selectedTime}</time> : 'Time not recorded'}{selectedTime && selected.event.timestampSource === 'observed' ? ' · observed arrival' : null}</p>
             <p className="hint">{selected.profile} · {names[selected.side].get(selected.session.id)}</p>
+            <Button className="self-start" variant="ghost-link" onClick={() => {
+              mapTrigger.current = null;
+              setReportOrigin(null);
+              setInspecting(false);
+              if (!visibleKeys.has(selected.key)) setRevealedSides(current => ({ ...current, [selected.side]: true }));
+              focusEvent(selected.key);
+            }}>Show in conversation</Button>
             {selected.event.bodyStatus !== 'included' || !selected.event.body ? <p className="hint">{statusText(selected.event)}</p> : null}
             {selected.event.contentOmitted ? <p className="hint" role="note">Some recorded content was omitted for privacy; hidden content is not available in this replay.</p> : null}
             {selected.event.body && (selected.event.kind === 'tool-call' || selected.event.kind === 'tool-result') ? <h3 className="text-ui font-semibold">{selected.event.kind === 'tool-call' ? 'Tool input' : 'Tool result'}</h3> : null}

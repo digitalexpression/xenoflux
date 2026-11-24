@@ -107,7 +107,9 @@ export function SetupComparisonWorkspace<Row extends SetupResultRow>({ profiles,
   const narrow = useSyncExternalStore(subscribeToWidth, () => window.matchMedia(narrowQuery).matches);
   const rowTrigger = useRef<HTMLButtonElement>(null);
   const inspectorHeading = useRef<HTMLHeadingElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
   const results = useRef<HTMLDivElement>(null);
+  const mobileSelectionId = useId();
   useEffect(() => {
     if (!narrow) setSheetOpen(false);
   }, [narrow]);
@@ -124,9 +126,15 @@ export function SetupComparisonWorkspace<Row extends SetupResultRow>({ profiles,
   const detail = current ? inspect(current) : null;
 
   function updateView() {
-    setSelected(undefined);
     setOpenGroups({});
     if (results.current) results.current.scrollTop = 0;
+  }
+
+  function clearFilters() {
+    setQuery('');
+    setFilter('all');
+    updateView();
+    searchInput.current?.focus();
   }
 
   function choose(row: Row, trigger: HTMLButtonElement) {
@@ -158,16 +166,17 @@ export function SetupComparisonWorkspace<Row extends SetupResultRow>({ profiles,
       </div>
       <div className="setup-compare-search">
         <label className="setup-compare-search-input"><Search size={16} aria-hidden="true" />
-          <input className="input" type="search" aria-label="Find an item" placeholder="Find an item…" value={query}
+          <input ref={searchInput} className="input" type="search" aria-label="Find an item" placeholder="Find an item…" value={query}
             onChange={event => { setQuery(event.target.value); updateView(); }} />
         </label>
         <SegmentedControl label="Filter results" options={filters} value={filter} onChange={value => { setFilter(value); updateView(); }} />
         <span className="hint setup-compare-count" role="status">{rows.length} {rows.length === 1 ? 'item' : 'items'}</span>
+        {filtered ? <Button variant="ghost-link" className="btn-sm" onClick={clearFilters}>Clear filters</Button> : null}
       </div>
       {notice ? <div className="setup-compare-notice hint">{notice}</div> : null}
       <div ref={results} className="setup-compare-results" role="region" aria-label="Comparison results" tabIndex={0}>
         {visible.map(group => {
-          const open = openGroups[group.id] ?? (filtered || group.id === defaultGroup?.id);
+          const open = openGroups[group.id] ?? (filtered || group.id === defaultGroup?.id || group.rows.some(row => row.id === selected));
           return <SetupCategoryGroup key={group.id} category={group.id} label={group.label} open={open}
             description={`${group.rows.length} ${group.rows.length === 1 ? 'item' : 'items'}`}
             onToggle={() => setOpenGroups(value => ({ ...value, [group.id]: !open }))}>
@@ -179,11 +188,11 @@ export function SetupComparisonWorkspace<Row extends SetupResultRow>({ profiles,
         })}
         {!rows.length && (filtered || !visible.length) ? <div className="flex flex-wrap items-center gap-2 p-3">
           <p className="text-ui">{filtered ? 'Nothing matches this view.' : 'No items were observed.'}</p>
-          {filtered ? <Button variant="ghost-link" onClick={() => { setQuery(''); setFilter('all'); updateView(); }}>Clear filters</Button> : null}
         </div> : null}
       </div>
       {narrow && current ? <div className="setup-compare-mobile-action">
-        <Button aria-haspopup="dialog" onClick={event => choose(current, event.currentTarget)}><PanelRight size={16} aria-hidden="true" /> View details</Button>
+        <span id={mobileSelectionId} className="hint wrap-anywhere">{current.name}</span>
+        <Button aria-haspopup="dialog" aria-describedby={mobileSelectionId} onClick={event => choose(current, event.currentTarget)}><PanelRight size={16} aria-hidden="true" /> View details</Button>
       </div> : null}
     </section>
     {narrow ? <Sheet open={sheetOpen && Boolean(current)} onOpenChange={setSheetOpen}>

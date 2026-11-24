@@ -71,8 +71,8 @@ export function SkillDetail() {
           </div>
           {data.copy ? (
             <section className="panel flex flex-col gap-3" aria-labelledby="make-match">
-              <h2 id="make-match" className="text-heading">Make one side match?</h2>
-              <p className="text-ui">This page changes nothing. Copying opens a preview first. The whole skill is replaced so it matches exactly, never merged, and you can undo it.</p>
+              <h2 id="make-match" className="text-heading">Copy the whole skill</h2>
+              <p className="text-ui">The destination skill will match the source file for file. Review the replacement before applying it. Undo is available afterwards.</p>
               <ul className="text-ui list-disc pl-5 flex flex-col gap-1">
                 <li>{data.copy.aToB}</li>
                 <li>{data.copy.bToA}</li>

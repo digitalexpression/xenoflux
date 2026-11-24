@@ -201,10 +201,8 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo }: {
     {task ? <>
       <div className="review-task-facts">
       <p className="text-ui">{task.title} · profile <span className="font-medium">{task.profile}</span>{task.client ? ` · ${clientLabel[task.client]}` : ''}</p>
-      {task.context ? <p className="hint">{task.context.surface.toUpperCase()} · {task.context.rootMode} root · {task.context.executionLocation}</p> : null}
-      <p className="hint">Working directory: <span className="font-mono">{task.cwd || 'Unavailable'}</span></p>
-      <p className="hint">{task.threadId ? 'Native session recorded; its identifiers are available in task details.' : 'Native session identity has not been recorded.'}</p>
-      <p className="hint">This task remains associated with the frozen comparison. <Link className="link" to={`/reports/${encodeURIComponent(task.reportRef)}`}>Open its comparison and evidence</Link></p>
+      {!terminal.has(task.status) ? <p className="hint">Working directory <span className="font-mono">{task.cwd || 'Unavailable'}</span></p> : null}
+      <Link className="link text-ui self-start" to={`/reports/${encodeURIComponent(task.reportRef)}`}>Open its comparison and evidence</Link>
       </div>
       {task.pendingRequests.length && task.status !== 'waiting-for-user' ? <InfoNotice title="Native request unavailable"><p>The saved request is not waiting in a live native session and cannot be replayed.</p></InfoNotice> : null}
       {task.pendingRequests.filter(request => task.status === 'waiting-for-user' && !unavailableRequests.includes(request.requestId)).map(request => <NativeReviewRequest key={request.requestId} request={request} busy={busy || task.pendingRequests[0]?.requestId !== request.requestId} onRespond={(response: ReviewTaskDecision) => respond(request, response)} />)}
@@ -215,17 +213,28 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo }: {
         <p className="hint">Natural-language output is shown as captured; it does not create ratings or a verdict.</p>
       </section> : null}
       {task.error ? <ErrorPanel title="Review task did not complete">{task.error}</ErrorPanel> : null}
-      <p className="hint">Requested model {task.execution?.model ?? 'profile default'} · effort {task.execution?.reasoningEffort ?? 'profile default'}</p>
-      {task.nativeSettings ? <section className="review-record-note"><h3 className="text-ui font-semibold">Native settings reported</h3><p className="hint">These values were reported by the native session. They do not independently prove which provider settings took effect.</p></section>
-        : <section className="review-record-note"><h3 className="text-ui font-semibold">Native settings unknown</h3><p className="hint">The task record does not establish the settings or provider used.</p></section>}
-      {task.threadId || task.nativeSettings || task.shutdown ? <Disclosure label="Show task technical details" expandedLabel="Hide task technical details"><div className="font-mono text-ui whitespace-pre-wrap wrap-anywhere">{JSON.stringify({ threadId: task.threadId, turnId: task.turnId, responseThreadId: task.response?.threadId ?? null, responseTurnId: task.response?.turnId ?? null, requestedExecution: task.execution, nativeSettings: task.nativeSettings, sourceEvidenceFingerprint: task.sourceEvidenceFingerprint, inputFingerprint: task.inputFingerprint, promptSha256: task.promptSha256, includeRecordedContent: task.includeRecordedContent, shutdown: task.shutdown }, null, 2)}</div></Disclosure> : null}
-      {task.frozenPrompt ? <Disclosure label="Show frozen review prompt" expandedLabel="Hide frozen review prompt">
-        <pre className="font-mono text-ui whitespace-pre-wrap wrap-anywhere">{task.frozenPrompt}</pre>
-      </Disclosure> : null}
-      {task.nativeSettings && Object.entries(task.nativeSettings).filter(([key, value]) => /model|provider|effort/i.test(key) && (typeof value === 'string' || typeof value === 'number')).map(([key, value]) => <p className="hint" key={key}>{key}: <span className="font-mono">{String(value)}</span> (reported by native session)</p>)}
-      {task.limits.map(limit => <p className="hint" key={limit}>{limit}</p>)}
-      {task.shutdown ? <section className="review-record-note"><h3 className="text-ui font-semibold">Native process shutdown</h3><p className="hint">Status: {task.shutdown.status}{task.shutdown.groupTerminated ? ' · process group terminated' : ' · process-group shutdown is not confirmed'}</p></section> : null}
-      {!task.shutdown && terminal.has(task.status) ? <section className="review-record-note"><h3 className="text-ui font-semibold">Native process shutdown unknown</h3><p className="hint">The saved task does not contain a shutdown result. A captured response does not establish whether the native process stopped cleanly.</p></section> : null}
+      <Disclosure label="Show run details" expandedLabel="Hide run details">
+        <div className="flex flex-col gap-3">
+          <div className="review-record-note">
+            {terminal.has(task.status) ? <p className="hint">Working directory <span className="font-mono">{task.cwd || 'Unavailable'}</span></p> : null}
+            {task.context ? <p className="hint">{task.context.surface.toUpperCase()} · {task.context.rootMode} root · {task.context.executionLocation}</p> : null}
+            <p className="hint">{task.threadId ? 'Native session recorded. Identifiers are in the technical details.' : 'Native session identity has not been recorded.'}</p>
+            <p className="hint">Requested model {task.execution?.model ?? 'profile default'} · effort {task.execution?.reasoningEffort ?? 'profile default'}</p>
+          </div>
+          <section className="review-record-note">
+            <h3 className="text-ui font-semibold">{task.nativeSettings ? 'Native settings reported' : 'Native settings unknown'}</h3>
+            <p className="hint">{task.nativeSettings ? 'These settings come from the native session. Effective provider settings remain unverified.' : 'The task record does not establish the settings or provider used.'}</p>
+            {task.nativeSettings && Object.entries(task.nativeSettings).filter(([key, value]) => /model|provider|effort/i.test(key) && (typeof value === 'string' || typeof value === 'number')).map(([key, value]) => <p className="hint" key={key}>{key} <span className="font-mono">{String(value)}</span></p>)}
+          </section>
+          {task.shutdown ? <section className="review-record-note"><h3 className="text-ui font-semibold">Native process shutdown</h3><p className="hint">{task.shutdown.status}{task.shutdown.groupTerminated ? ' · process group terminated' : ' · process-group shutdown is not confirmed'}</p></section>
+            : terminal.has(task.status) ? <section className="review-record-note"><h3 className="text-ui font-semibold">Native process shutdown unknown</h3><p className="hint">The saved task contains no shutdown result.</p></section> : null}
+          {task.limits.map(limit => <p className="hint" key={limit}>{limit}</p>)}
+          {task.threadId || task.nativeSettings || task.shutdown ? <Disclosure label="Show task technical details" expandedLabel="Hide task technical details"><pre className="font-mono text-ui whitespace-pre-wrap wrap-anywhere">{JSON.stringify({ threadId: task.threadId, turnId: task.turnId, responseThreadId: task.response?.threadId ?? null, responseTurnId: task.response?.turnId ?? null, requestedExecution: task.execution, nativeSettings: task.nativeSettings, sourceEvidenceFingerprint: task.sourceEvidenceFingerprint, inputFingerprint: task.inputFingerprint, promptSha256: task.promptSha256, includeRecordedContent: task.includeRecordedContent, shutdown: task.shutdown }, null, 2)}</pre></Disclosure> : null}
+          {task.frozenPrompt ? <Disclosure label="Show frozen review prompt" expandedLabel="Hide frozen review prompt">
+            <pre className="font-mono text-ui whitespace-pre-wrap wrap-anywhere">{task.frozenPrompt}</pre>
+          </Disclosure> : null}
+        </div>
+      </Disclosure>
       {demo ? <SimulatedNote>Demo task result is simulated; no model task starts.</SimulatedNote> : null}
       <div className="flex flex-wrap gap-2">
         <Button variant="secondary" disabled={busy} onClick={reconnectTask}>{task ? 'Refresh task' : 'Retry task connection'}</Button>

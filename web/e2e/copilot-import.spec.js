@@ -38,7 +38,7 @@ const test = base.extend({
 });
 const first = page => page.getByLabel('First Copilot session ID', { exact: true });
 const second = page => page.getByLabel('Second Copilot session ID', { exact: true });
-const compare = page => page.getByRole('button', { name: 'Compare Copilot conversations', exact: true });
+const compare = page => page.getByRole('button', { name: 'Import and compare Copilot sessions', exact: true });
 async function openImport(page, app) {
   await page.goto(app.url);
   await page.getByRole('navigation', { name: 'Primary' }).getByRole('link', { name: 'Saved reports', exact: true }).click();
@@ -95,9 +95,11 @@ test('explicit Copilot import guards duplicate reads and freezes private-safe ev
 
 test('missing IDs and links cannot submit a Copilot native read', async ({ page, app }) => {
   await openImport(page, app); await first(page).fill(LEFT); await compare(page).click();
+  await expect(second(page)).toHaveAccessibleDescription(/Enter a Copilot session UUID/);
   expect(app.copilotReads).toEqual([]);
   for (const invalid of ['ghapp://sessions/example', '../session', 'session?prompt=hello', 'contains space']) {
     await second(page).fill(invalid); await compare(page).click();
+    await expect(second(page)).toHaveAttribute('aria-invalid', 'true');
     expect(app.copilotReads).toEqual([]);
     await expect(page.getByRole('link', { name: 'View report', exact: true })).toHaveCount(0);
   }

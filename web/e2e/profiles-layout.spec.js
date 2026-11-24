@@ -82,7 +82,7 @@ test('cards label each surface in text, show the full folder on focus, reveal th
   }
 });
 
-test('profile card notices appear above icon-only surface actions and open details', async ({ browser }) => {
+test('profile card notices leave surface actions in place and open details', async ({ browser }) => {
   const server = await startUiServer({ provider: createDemoProvider(), staticRoot: resolve('dist/ui') });
   const page = await browser.newPage({ viewport: { width: 360, height: 800 } });
   let finish;
@@ -103,21 +103,21 @@ test('profile card notices appear above icon-only surface actions and open detai
     const desktop = card.getByRole('group', { name: 'Desktop', exact: true });
     const open = desktop.getByRole('button', { name: 'Open Codex Desktop for baseline', exact: true });
     const notice = card.locator('.profile-card-notice');
-    await expect(notice).toHaveText('Auto-checks on');
+    await expect(notice).toHaveCount(0);
     await expect(open).toHaveText('');
     await open.focus();
     await expect(desktop.getByRole('tooltip')).toHaveText('Open Codex Desktop');
-    const geometry = () => Promise.all([card, open].map(async locator => locator.evaluate(node => {
+    const geometry = () => open.evaluate(node => {
       const { x, y, width, height } = node.getBoundingClientRect();
       return [x, y + scrollY, width, height];
-    })));
+    });
     const idle = await geometry();
     for (const [status, message] of [['warning', 'Desktop status unavailable.'], ['error', failure], ['success', 'Desktop opened.']]) {
       finish = undefined;
       await open.click();
       await expect(notice).toHaveText('Opening Desktop…');
       expect(await geometry()).toEqual(idle);
-      expect(await notice.evaluate(node => node.nextElementSibling.classList.contains('profile-surfaces'))).toBe(true);
+      expect(await notice.evaluate(node => node.previousElementSibling.classList.contains('profile-surfaces'))).toBe(true);
       await expect.poll(() => Boolean(finish)).toBe(true);
       finish();
       await expect(notice).toHaveAttribute('data-status', status);

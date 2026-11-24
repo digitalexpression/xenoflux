@@ -58,7 +58,8 @@ test('Profiles checks available CLI accounts on visits and after changes to nati
     checks.push([name, client]);
     if (checks.length === 1) {
       const card = page.getByRole('article', { name, exact: true });
-      await expect(card.getByRole('status')).toHaveText('Auto-checks on');
+      await expect(card.getByRole('group', { name: 'CLI', exact: true }).getByRole('status')).toHaveText('Checking sign-in…');
+      await expect(page.getByText('Available CLI accounts are checked automatically.', { exact: true })).toHaveCount(1);
     }
     const profile = profiles.find(profile => profile.name === name && profile.client === client);
     if (client !== 'codex') profile.signIn = result;
@@ -258,10 +259,14 @@ test('project bindings can be added and removed from Profiles', async ({ app, pa
 test('create from selected instructions only and verify files and credentials boundary', async ({ app, page }) => {
   await openProfiles(page);
   await chooseSourceAndPreview(page, 'browser-parts');
+  await expect(page.getByRole('button', { name: 'Create browser-parts without copying' })).toBeEnabled();
   const agents = page.locator('label.row-select').filter({ hasText: 'AGENTS.md' });
   await expect(agents).toHaveCount(1);
   await agents.getByRole('checkbox').check();
-  await page.getByRole('button', { name: 'Create browser-parts with 1 item' }).click();
+  const confirmation = page.getByRole('region', { name: 'Selected changes' });
+  await expect(confirmation.getByRole('listitem')).toContainText('AGENTS.md');
+  await expect(confirmation.getByRole('listitem')).toContainText('Add 1 file');
+  await confirmation.getByRole('button', { name: 'Create browser-parts with 1 item' }).click();
   await expect(page.getByRole('heading', { name: 'browser-parts created', exact: true })).toBeVisible();
 
   const profile = (await app.store.read()).profiles.find(item => item.name === 'browser-parts');

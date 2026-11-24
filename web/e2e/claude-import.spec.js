@@ -32,7 +32,7 @@ async function openImport(page, app) {
 }
 const first = page => page.getByLabel('First Claude transcript', { exact: true });
 const second = page => page.getByLabel('Second Claude transcript', { exact: true });
-const compare = page => page.getByRole('button', { name: 'Compare stored conversations', exact: true });
+const compare = page => page.getByRole('button', { name: 'Import and compare Claude transcripts', exact: true });
 
 // Uses the actual server/importer. Only the HTTP delivery is held to exercise the pending UI guard.
 test('explicit Claude snapshot comparison stays private and survives source loss, export and reopen', async ({ page, app }, testInfo) => {
@@ -108,6 +108,7 @@ test('missing, wrongly named, oversized, empty and invalid UTF-8 inputs never im
   await openImport(page, app);
   await first(page).setInputFiles(upload(leftSession, 'First'));
   await compare(page).click();
+  await expect(second(page)).toHaveAccessibleDescription(/Choose the second Claude transcript/);
   expect(posts).toEqual([]);
   const badFiles = [
     { name: 'not-a-session.jsonl', buffer: Buffer.from('{}\n') },
@@ -119,7 +120,8 @@ test('missing, wrongly named, oversized, empty and invalid UTF-8 inputs never im
   for (const file of badFiles) {
     await first(page).setInputFiles({ ...file, mimeType: 'application/jsonl' });
     await compare(page).click();
-    await expect(page.getByText(/Nothing was opened/)).toBeVisible();
+    await expect(first(page)).toHaveAttribute('aria-invalid', 'true');
+    await expect(first(page)).toHaveAccessibleDescription(/Choose UUID-named|must be 8 MiB or smaller|transcript is empty|valid UTF-8/);
     expect(posts).toEqual([]);
     await expect(page.getByRole('link', { name: 'View report', exact: true })).toHaveCount(0);
   }

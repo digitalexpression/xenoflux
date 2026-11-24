@@ -43,6 +43,9 @@ for (const theme of ['light', 'dark']) {
       await expect(page.getByRole('heading', { name: 'Captured response', exact: true })).toBeVisible();
       await expect(page.getByText(/Demo task result is simulated/)).toBeVisible();
       await capture('review-response');
+      await expect(page.getByRole('heading', { name: /^Native process shutdown/ })).toHaveCount(0);
+      await page.getByRole('button', { name: 'Show run details', exact: true }).click();
+      await expect(page.getByRole('heading', { name: /^Native process shutdown/ })).toBeVisible();
       await page.reload();
       await expect(page.getByRole('heading', { name: 'Captured response', exact: true })).toBeVisible();
       await page.getByRole('button', { name: 'Return to review form', exact: true }).click();
@@ -51,6 +54,8 @@ for (const theme of ['light', 'dark']) {
       await expect(page.getByText(/The reviewers disagree/)).toBeVisible();
       await capture('review-ratings');
       await page.getByRole('link', { name: 'Saved reports', exact: true }).click();
+      await expect(page.getByRole('region', { name: 'Open a report file', exact: true })).toBeVisible();
+      await expect(page.getByRole('region', { name: 'Import conversations to compare', exact: true })).toBeVisible();
       const recent = page.getByRole('region', { name: 'Recently saved', exact: true });
       const entry = recent.getByRole('button', { name: /Add CSV export to the report/ });
       await expect(entry).toBeVisible();
@@ -100,9 +105,11 @@ for (const theme of ['light', 'dark']) {
       await page.getByRole('textbox', { name: 'Task name' }).fill('Fix the date test');
       await page.getByRole('button', { name: 'Compare sessions', exact: true }).click();
       await page.getByRole('link', { name: 'Export report', exact: true }).first().click();
-      const content = page.getByRole('checkbox', { name: /^Include recorded messages and tool content/ });
+      const save = page.getByRole('complementary', { name: 'Save to', exact: true });
+      const content = save.getByRole('checkbox', { name: /^Include recorded messages and tool content/ });
       await expect(content).not.toBeChecked();
-      await expect(page.locator('.export-inclusion')).toContainText('Not included');
+      await expect(save).toContainText('Markdown report');
+      await expect(save).toContainText('Xenoflux report file');
       await capture('export-default');
       await content.check();
       await expect(page.getByText(/Read both exported files before sharing them\./)).toBeVisible();
@@ -117,7 +124,7 @@ for (const theme of ['light', 'dark']) {
         expect(route.request().postDataJSON()).toMatchObject({ includeReplayContent: true, includeContent: false, prepareReview: false });
         await gate; await route.continue();
       });
-      await page.getByRole('button', { name: 'Export', exact: true }).click();
+      await save.getByRole('button', { name: 'Export', exact: true }).click();
       await expect(content).toBeDisabled();
       releaseExport();
       const saved = page.getByRole('status', { name: 'Report saved', exact: true });

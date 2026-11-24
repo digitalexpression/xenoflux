@@ -1,28 +1,22 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { ApiError, apiGet, apiPost } from '@/api/client';
-import type { AssociationView, SessionRow, SessionsView, Side } from '@/api/types';
+import type { AssociationView, SessionRow } from '@/api/types';
 import { TagPill } from '@/components/badges';
-import { Disclosure, SegmentedControl } from '@/components/controls';
+import { Disclosure } from '@/components/controls';
 import { Loading, LoadError, Page, PageTitle, useInfo } from '@/components/layout';
 import { ErrorPanel, InfoNotice, SimulatedNote } from '@/components/notices';
 import { SideText } from '@/components/profile';
+import { SessionFilters, useSessionFilters } from '@/components/session-filters';
 import { Button } from '@/components/ui/button';
-import { useResource } from '@/lib/useResource';
 import { cn } from '@/lib/cn';
 import { clearTray, swapTray, toggleTray, trayFull, traySide, useTray } from '@/lib/tray';
-
-type Client = '' | 'cli' | 'desktop';
 
 export function ChooseSessions() {
   const info = useInfo();
   const location = useLocation();
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const [query, setQuery] = useState('');
-  const [debounced, setDebounced] = useState('');
-  const [profile, setProfile] = useState('');
-  const [client, setClient] = useState<Client>('');
   // The pair lives in the comparison tray, so sessions picked in the library arrive here; left is side A.
   const tray = useTray();
   const { left, right } = tray;
@@ -31,10 +25,9 @@ export function ChooseSessions() {
   const [variables, setVariables] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const searchId = useId(), profileId = useId(), taskId = useId();
-
-  useEffect(() => { const timer = window.setTimeout(() => setDebounced(query), 250); return () => window.clearTimeout(timer); }, [query]);
-  const view = useResource(() => apiGet<SessionsView>('/api/sessions', { query: debounced, profile, client }), JSON.stringify([debounced, profile, client]));
+  const taskId = useId();
+  const filters = useSessionFilters();
+  const { view, filtered } = filters;
 
   // Browse carries the selected row because it may be outside this list's latest 100.
   const preset = params.get('left');
@@ -78,9 +71,8 @@ export function ChooseSessions() {
     setDeclared(false);
     setTaskName('');
     setVariables({});
+    setError(null);
   }
-  const toggle = toggleTray;
-  const sideOf = (key: string): Side | null => traySide(tray, key);
 
   async function compare() {
     if (!left || !right) return;
@@ -97,49 +89,26 @@ export function ChooseSessions() {
   }
 
   const rows = view.data?.sessions ?? [];
-  const status = full
-    ? <><SideText side="a">{left!.profile}</SideText> <span aria-hidden="true">⇄</span><span className="sr-only">and</span> <SideText side="b">{right!.profile}</SideText> chosen · untick one to change</>
-    : `${[left, right].filter(Boolean).length} of 2 chosen`;
-  const selectedHidden = useMemo(() => [left, right].filter((row): row is SessionRow => Boolean(row) && !rows.some(r => r.key === row!.key)), [left, right, rows]);
+  const selectedHidden = [left, right].some(row => row && !rows.some(result => result.key === row.key));
 
   return (
     <Page current="compare" title="Choose two sessions">
       <PageTitle breadcrumb={[{ label: 'Comparisons', to: '/comparisons' }, { label: 'Compare a task' }, { label: 'Use existing sessions' }]} title="Choose two sessions"
-        subtitle="Choose two recorded Codex sessions." />
-      {info?.mode === 'demo' ? <SimulatedNote /> : <div><Link className="btn" to="/compare/sessions/native">Choose recent sessions by profile</Link></div>}
-      {view.data?.partial ? (
-        <InfoNotice title="Partly listed">
-          <p>{view.data.partial.text}</p>
-          <Disclosure label="How to allow access" expandedLabel="Hide how to allow access"><p>{view.data.partial.help}</p></Disclosure>
-        </InfoNotice>
-      ) : null}
-      <div className="flex flex-wrap items-end gap-4">
-        <div className="flex-1 min-w-[220px]">
-          <label htmlFor={searchId} className="field-label">Search title or project</label>
-          <input id={searchId} type="search" className="input" value={query} onChange={event => setQuery(event.target.value)} />
-        </div>
-        <div className="min-w-[180px]">
-          <label htmlFor={profileId} className="field-label">Profile</label>
-          <select id={profileId} className="input" value={profile} onChange={event => setProfile(event.target.value)}>
-            <option value="">All profiles</option>
-            {view.data?.profiles.map(name => <option key={name} value={name}>{name}</option>)}
-          </select>
-        </div>
-        <div>
-          <span className="field-label" id="client-label">Codex surface</span>
-          <SegmentedControl label="Client" value={client} onChange={setClient} options={[{ value: '', label: 'All' }, { value: 'cli', label: 'CLI' }, { value: 'desktop', label: 'Desktop' }]} />
-        </div>
-      </div>
+        subtitle="Choose two recorded Codex sessions. To include Claude Code or Copilot, choose sessions by profile."
+        actions={<Link className="btn" to="/compare/sessions/native">Choose recent sessions by profile</Link>} />
+      {info?.mode === 'demo' ? <SimulatedNote /> : null}
+      <SessionFilters filters={filters} />
       {view.error ? <LoadError error={view.error} onRetry={view.reload} /> : null}
       <section className="panel p-0 overflow-hidden" aria-labelledby="session-list">
         <div className="panel-head flex flex-wrap justify-between gap-2" style={{ borderRadius: 0 }}>
           <h2 id="session-list" className="text-ui font-semibold">{view.data ? `${rows.length} ${rows.length === 1 ? 'session' : 'sessions'}${view.data.truncated ? ' (more are available; narrow the search)' : ''}` : 'Sessions'}</h2>
-          <span className="text-ui" role="status">{status}</span>
+          <span id="limit-reason" className="text-ui" role="status">{full
+            ? 'Two sessions are in the comparison. Remove one to add another.' : `${[left, right].filter(Boolean).length} of 2 chosen`}</span>
         </div>
         {view.loading && !view.data ? <div className="p-4"><Loading label="Reading sessions…" /></div> : null}
         {view.data && rows.length === 0 ? (
-          debounced || profile || client ? (
-            <div className="p-4 flex flex-col gap-2 items-start"><p>No sessions match.</p><Button onClick={() => { setQuery(''); setProfile(''); setClient(''); }}>Clear filters</Button></div>
+          filtered ? (
+            <div className="p-4 flex flex-col gap-2 items-start"><p>No sessions match your search and filters.</p><Button onClick={filters.clearFilters}>Clear filters</Button></div>
           ) : (
             <div className="p-4 flex flex-col gap-2 items-start">
               <h3 className="text-body font-semibold">No sessions found yet</h3>
@@ -150,15 +119,15 @@ export function ChooseSessions() {
         ) : null}
         <ul className="list-none p-0">
           {rows.map(row => {
-            const side = sideOf(row.key);
-            const disabled = full && !side;
+            const side = traySide(tray, row.key);
+            const disabled = busy || (full && !side);
             return (
               <li key={row.key}>
                 <label className="row-select flex-wrap" data-selected={Boolean(side)} data-disabled={disabled}>
-                  <input type="checkbox" className="mt-1" checked={Boolean(side)} disabled={disabled} onChange={() => toggle(row)}
+                  <input type="checkbox" className="mt-1" checked={Boolean(side)} disabled={disabled} onChange={() => toggleTray(row)}
                     aria-label={`${row.title}, ${row.profile}, ${row.clientText}, ${row.project}, ${row.recordedAt}, ${row.historyText}${side ? `, ${side === 'a' ? 'left' : 'right'} side` : ''}`}
-                    aria-describedby={disabled ? 'limit-reason' : undefined} />
-                  <span className="flex flex-col gap-1 flex-1 min-w-[200px]">
+                    aria-describedby={full && !side ? 'limit-reason' : undefined} />
+                  <span className="flex flex-col gap-1 flex-[1_1_12.5rem] min-w-0">
                     <span className="font-medium wrap-anywhere">{row.title}</span>
                     <span className="hint">
                       {side ? <SideText side={side}>{row.profile}</SideText> : <span className="font-medium" style={{ color: 'var(--color-text)' }}>{row.profile}</span>}
@@ -174,34 +143,34 @@ export function ChooseSessions() {
             );
           })}
         </ul>
-        {full ? <p id="limit-reason" className="hint px-4 py-2">Two sessions are chosen. Untick one to choose another.</p> : null}
       </section>
 
       <section className="panel flex flex-col gap-4" aria-labelledby="your-comparison">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 id="your-comparison" className="text-heading">Your comparison</h2>
-          <Button disabled={!full} onClick={swapTray}>Swap sides</Button>
+          <Button disabled={!full || busy} onClick={swapTray}>Swap sides</Button>
         </div>
         <div className="grid gap-3" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(260px, 100%), 1fr))' }}>
           {(['a', 'b'] as const).map(side => {
             const row = side === 'a' ? left : right;
+            const label = side === 'a' ? 'Left' : 'Right';
             return (
               <div key={side} className={cn('rounded-control px-4 py-3 flex flex-col gap-0.5', row ? (side === 'a' ? 'edge-a' : 'edge-b') : '')}
                 style={row ? { border: `1px solid var(--color-side-${side})` } : { border: '1px dashed var(--color-control-border)' }}>
-                <span className="meta font-semibold">{side === 'a' ? 'Left' : 'Right'}</span>
+                <span className="meta font-semibold">{label}</span>
                 {row ? <SideText side={side}>{row.profile}</SideText> : <span className="font-semibold muted">Not chosen yet</span>}
                 <span className="text-ui wrap-anywhere">{row ? row.title : 'Tick a session in the list'}</span>
-                {row ? <span className="meta">{row.clientText} · {row.project} · {row.recordedAt}</span> : null}
+                {row ? <>
+                  <span className="meta wrap-anywhere">{row.clientText} · {row.project} · {row.recordedAt}</span>
+                  <Button variant="ghost-link" className="self-start" disabled={busy}
+                    onClick={() => { toggleTray(row); filters.searchRef.current?.focus(); }}
+                    aria-label={`Remove from ${label} · ${row.title} (${row.profile})`}>Remove from {label}</Button>
+                </> : null}
               </div>
             );
           })}
         </div>
-        {selectedHidden.length ? (
-          <div className="flex flex-wrap items-center gap-2 hint">
-            <span>{selectedHidden.length === 1 ? 'One chosen session is' : 'Both chosen sessions are'} hidden by the filters and stay chosen.</span>
-            {selectedHidden.map(row => <Button key={row.key} variant="ghost-link" onClick={() => toggle(row)}>Untick {row.title} ({row.profile})</Button>)}
-          </div>
-        ) : null}
+        {selectedHidden ? <p className="hint">Selections outside the current results stay in the comparison.</p> : null}
         <p className="hint">The first session you tick goes on the left. The report keeps this order.</p>
 
         {full ? (

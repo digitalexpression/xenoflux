@@ -1,4 +1,5 @@
-import { useRef } from 'react';
+import { useLayoutEffect, useRef } from 'react';
+import { Activity, Layers3 } from 'lucide-react';
 import { Link, useLocation, useParams, useSearchParams } from 'react-router';
 import { apiGet } from '@/api/client';
 import type { SessionInspection } from '@/api/types';
@@ -15,8 +16,9 @@ const number = (value: number | null) => value === null ? 'Unknown' : value.toLo
 const duration = (value: number | null) => value === null ? 'Unknown' : `${(value / 1000).toLocaleString()} s`;
 const clients: Record<string, string> = { codex: 'Codex', 'claude-code': 'Claude Code', copilot: 'GitHub Copilot' };
 type Facet = 'overview' | 'activity' | 'harness' | 'context' | 'usage' | 'outcome' | 'source';
-const facets: { id: Facet; label: string }[] = [
-  { id: 'overview', label: 'Overview' }, { id: 'activity', label: 'Activity' }, { id: 'harness', label: 'Harness' },
+type EvidenceFacet = Exclude<Facet, 'activity'>;
+const facets: { id: EvidenceFacet; label: string }[] = [
+  { id: 'overview', label: 'Overview' }, { id: 'harness', label: 'Harness' },
   { id: 'context', label: 'Context' }, { id: 'usage', label: 'Usage' }, { id: 'outcome', label: 'Outcome' }, { id: 'source', label: 'Source' },
 ];
 const legacySections: Record<string, Facet> = { '#session-harness': 'harness', '#session-usage': 'usage', '#session-history': 'activity' };
@@ -25,17 +27,40 @@ export function Session() {
   const { ref = '' } = useParams();
   const [params, setParams] = useSearchParams();
   const location = useLocation();
-  const facet = facets.find(item => item.id === params.get('section'))?.id ?? legacySections[location.hash] ?? 'overview';
-  function facetHref(section: Facet) {
-    const next = new URLSearchParams(params);
+  const requested = params.get('section');
+  const facet = requested === 'activity' ? 'activity'
+    : facets.find(item => item.id === requested)?.id ?? legacySections[location.hash] ?? 'overview';
+  const evidenceFacet = facet === 'activity'
+    ? facets.find(item => item.id === params.get('evidence-section'))?.id ?? 'overview' : facet;
+  const returnFocus = useRef<HTMLButtonElement>(null);
+  function facetParams(current: URLSearchParams, section: Facet) {
+    const next = new URLSearchParams(current);
     next.set('section', section);
-    return `?${next}`;
+    if (section === 'activity' && evidenceFacet !== 'overview') next.set('evidence-section', evidenceFacet);
+    else next.delete('evidence-section');
+    return next;
   }
-  const showActivity = () => setParams(current => { const next = new URLSearchParams(current); next.set('section', 'activity'); return next; });
+  function facetHref(section: Facet) {
+    return `?${facetParams(params, section)}`;
+  }
+  function showFacet(section: Facet, replace = false) {
+    setParams(current => facetParams(current, section), { replace, preventScrollReset: true });
+  }
   function openSourceEvent(sessionId: string, eventId: string) {
-    showActivity();
+    showFacet('activity');
     replay.current?.openSourceEvent('a', sessionId, eventId);
   }
+  function returnToEvidence(trigger: HTMLButtonElement) {
+    if (facet !== 'activity' || !trigger.isConnected) return;
+    returnFocus.current = trigger;
+    showFacet(evidenceFacet, true);
+  }
+  useLayoutEffect(() => {
+    if (facet === 'activity') return;
+    const trigger = returnFocus.current;
+    returnFocus.current = null;
+    if (trigger?.isConnected) trigger.focus();
+  }, [facet]);
   const info = useInfo();
   const view = useResource(() => apiGet<SessionInspection>(`/api/sessions/inspect/${encodeURIComponent(ref)}`), ref);
   const replay = useRef<ReplayHandle>(null);
@@ -51,11 +76,21 @@ export function Session() {
         subtitle={`${data.profile} · ${clients[data.client ?? ''] ?? 'Client unknown'} · ${data.mode}`}
         actions={<><Link className="btn" to={`/sessions/native?compareWith=${encodeURIComponent(ref)}`}>Compare with another session</Link><Link className="btn" to={data.exportHref}>Export session</Link></>} />
       {info?.mode === 'demo' ? <SimulatedNote /> : null}
-      <p className="text-body font-medium">{data.execution.text} · Task success is not verified by completion alone.</p>
-      <nav aria-label="Session sections" className="session-facets">
-        {facets.map(item => <Link key={item.id} to={facetHref(item.id)} preventScrollReset aria-current={facet === item.id ? 'page' : undefined}>{item.label}</Link>)}
+      <div className="flex flex-col gap-1">
+        <p className="text-body font-medium">{data.execution.text} · Task success is not verified by completion alone.</p>
+        <p className="hint">{data.frozen ? 'Frozen report' : 'Retained snapshot'} · Missing evidence stays unknown. <Link to={facetHref('source')}>View coverage and limits</Link></p>
+      </div>
+      <nav aria-label="Session views" className="session-facets">
+        <Link className="gap-2" to={facetHref(evidenceFacet)} preventScrollReset aria-current={facet !== 'activity' ? 'page' : undefined}>
+          <Layers3 className="size-4" aria-hidden="true" />Grouped evidence
+        </Link>
+        <Link className="gap-2" to={facetHref('activity')} preventScrollReset aria-current={facet === 'activity' ? 'page' : undefined}>
+          <Activity className="size-4" aria-hidden="true" />Session replay
+        </Link>
       </nav>
-      <p className="hint">{data.mode} · {data.frozen ? 'Frozen report' : 'Retained snapshot'} · Missing evidence stays unknown. <Link to={facetHref('source')}>View coverage and limits</Link></p>
+      {facet !== 'activity' ? <nav aria-label="Session sections" className="session-facets">
+        {facets.map(item => <Link key={item.id} to={facetHref(item.id)} preventScrollReset aria-current={facet === item.id ? 'page' : undefined}>{item.label}</Link>)}
+      </nav> : null}
       <div hidden={facet !== 'overview'}>
         <section className="session-overview" aria-labelledby="session-overview-title">
           <h2 id="session-overview-title" className="text-heading">Overview</h2>
@@ -72,7 +107,7 @@ export function Session() {
           <h2 id="opening-task-title" className="text-heading">First retained user message</h2>
           <p className="session-task text-body">{openingTask?.body ? openingTask.body.slice(0, 600) + (openingTask.body.length > 600 ? '…' : '') : 'No readable user message is available in this capture.'}</p>
           <p className="hint">Earlier messages and effective context may be missing.</p>
-          {openingTask && root ? <div><Button onClick={() => openSourceEvent(root.id, openingTask.id)}>Read user message in Activity</Button></div> : null}
+          {openingTask && root ? <div><Button onClick={() => openSourceEvent(root.id, openingTask.id)}>Read user message in replay</Button></div> : null}
         </section>
       </div>
       <div hidden={facet !== 'source'}>
@@ -87,7 +122,10 @@ export function Session() {
       {data.replay ? <section className="flex flex-col gap-3" aria-labelledby="session-response">
         <h2 id="session-response" className="text-heading">Last recorded response</h2>
         <ClosingResponse single replay={data.replay} side="a" profile={data.profile}
-          onOpen={(side, evidence, trigger) => { showActivity(); replay.current?.openEvent(side, evidence, trigger); }} />
+          onOpen={(side, evidence, trigger) => {
+            showFacet('activity');
+            replay.current?.openEvent(side, evidence, trigger);
+          }} />
       </section> : null}
       {!data.replay ? <InfoNotice title="Recorded response unavailable">No replay was retained. Completion alone does not verify task success.</InfoNotice> : null}
       </div>
@@ -111,7 +149,8 @@ export function Session() {
       </section>
       </div>
       <div hidden={facet !== 'activity'}>
-      <div id="session-history" className="scroll-mt-4">{data.replay ? <SessionReplayView ref={replay} visible={facet === 'activity'} sides={[{ side: 'a', profile: data.profile, client: data.client ?? undefined, replay: data.replay }]} />
+      <div id="session-history" className="scroll-mt-4">{data.replay ? <SessionReplayView ref={replay} visible={facet === 'activity'}
+        onReturnToEvidence={returnToEvidence} sides={[{ side: 'a', profile: data.profile, client: data.client ?? undefined, replay: data.replay }]} />
         : <InfoNotice title="Recorded activity unavailable">No replay was retained. The evidence and its limits remain inspectable.</InfoNotice>}</div>
       </div>
       <div hidden={facet !== 'source'}><div className="session-source">

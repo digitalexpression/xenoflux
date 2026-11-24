@@ -234,16 +234,16 @@ Below the list, a selection summary names the comparison sides: **Left** and **R
 
 **Role:** Find a recorded session, inspect it, or collect two for a comparison.
 
-List sessions in one panel with a count heading. Each row shows title, project, recorded date and turns, then profile and client, the history state badge and its actions: **Inspect**, a **Compare** toggle and the supported resume or report action. Row actions use a 32px height. From 1440px the fields align in columns; below that they wrap onto further lines without dropping any.
+List sessions in one panel with a count heading. Each row shows title, project, recorded date and turns, then profile and client, the history state badge and its actions. Offer **Inspect**, **Add to comparison**, and the supported resume or report action. Row actions use a 32px height. From 1440px the fields align in columns. At narrower widths they wrap onto further lines.
 
-The **Compare** toggle adds the session to the comparison tray, a sidebar section that appears once a session is picked and stays across pages and reloads in the same window. The tray names Left and Right with each session's title and profile, a remove control per side, **Swap sides** and, once both are filled, the primary **Compare…** link to the picker. A picked row carries its side surface and shows **Left** or **Right** on its pressed toggle. With two picked, other toggles are disabled and the count heading says why. The tray hides on the picker, which shows the same pair in full, and empties after a comparison is created.
+**Add to comparison** adds the session to the tray, which stays across pages and reloads in the same window. The expanded desktop tray names Left and Right with each session's title and profile, a remove control per side, **Swap sides** and, once both are filled, the primary **Compare…** link to the picker. Narrow navigation shows the selection count and links to that picker. A picked row carries its side surface and offers removal from that side. With two picked, other add actions are disabled and the count heading says why. The tray hides on the picker, which shows the same pair in full, and empties after a comparison is created.
 
 ### Session inspector
 
-Use addressable Overview, Activity, Harness, Context, Usage, Outcome and Source
-sections. Keep the session identity, comparison/export actions, completion limit
-and section navigation visible above the selected evidence. The selected section
-uses the neutral selected fill, weight and an underline; links wrap at narrow widths.
+Use Grouped evidence and Session replay as the primary views, with addressable
+Overview, Harness, Context, Usage, Outcome and Source sections under evidence.
+Keep session identity, comparison and export actions, completion limits and
+navigation above the selected evidence. Links wrap at narrow widths.
 
 Overview leads with scoped measurements, the first retained user message and the
 last recorded response. Keep missing-context qualifications beside that message.
@@ -254,18 +254,20 @@ components without changing their interpretation.
 
 ### Comparison report
 
-Use Grouped evidence and Session replay at desktop widths of 1280 CSS pixels and above.
-Preserve the other pages' existing reflow behavior.
+Use Grouped evidence and Session replay. Keep paired layouts where there is room.
+At narrow widths, stack the sides and repeat their labels. Restrict horizontal
+scrolling to code, tables or dense event tracks that need it.
 
 Keep compact Left/Right identities and recorded session details above section
 navigation. Put supporting provenance in each side's native Details disclosure;
-keep task status visible. Align the recorded model, task and capture time, tools
-and tracked file changes in Run facts. Keep related evidence in icon-labeled
-disclosures. An unavailable check count stays unknown.
+keep task status, verification and coverage visible. Align the recorded model,
+task and capture time, tools and tracked file changes in Run facts. Keep related
+evidence in icon-labeled disclosures. An unavailable check count stays unknown.
 
 Stack the profiles' event maps in Session replay and give each retained session a
 lane. Use recorded parent links to identify subagent lanes. Stops open their source
-event in the existing inspector. Elapsed time uses a separate clock for each side.
+event in the existing inspector. Arrow keys move between event stops and keep
+focus in the map. Elapsed time uses a separate clock for each side.
 Use a dotted lane for recorded order or events outside the elapsed-time scale.
 Keep the paired conversations below the maps. Compact shows event rows. Chat adds
 message bubbles. Both views share the same selection, search and inspector.
@@ -292,11 +294,10 @@ action to the right and keep Close visually secondary to Show.
 Show **Sign in required** when a usable account has not been established. Keep
 the exact sign-in finding in Details and display the freshness label separately.
 
-Reserve one inset notice line above the rows. A quiet card shows **Auto-checks
-on**, and background sign-in checks keep the last observed account visible.
-Explicit actions show progress in the notice line and publish their outcome with
-the refreshed client rows. Warnings and errors include **See details** for the
-full message. Dismissing the inspector returns
+Explain automatic account checks once above the inventory. Background sign-in
+checks keep the last observed account visible. Explicit actions show progress
+and publish their outcome with the refreshed client rows. Warnings and errors
+include **See details** for the full message. Dismissing the inspector returns
 focus to **See details** when present, or to the permanent **Details** button.
 Failed refreshes mark retained findings and show the error and retry action below
 the inventory so the cards stay in place.
@@ -371,11 +372,12 @@ explicit start action. List any native trust writes beside that action with the 
 paths and profiles. Edit links return to the corresponding preparation section.
 
 Activity separates current jobs from recent comparison records. Job links lead to
-their existing progress and native requests; the list does not infer completion or
-approval state. Progress keeps Left/Right names and sequential steps visible, using
+their existing progress and native requests. Narrow navigation shows the active job
+count on the Activity link. Progress keeps Left/Right names and sequential steps visible, using
 icons and text for recorded step states. Only measured time gets a progress bar.
-Cancellation and recovery remain explicit actions with their preserved-evidence
-consequences visible. After terminal states, label side states and steps as retained
+Show links to pending native input and put recovery or the report link ahead of
+retained step details. Keep cancellation and recovery explicit and show what
+evidence they preserve. After terminal states, label side states and steps as retained
 history so a recorded wait cannot look like a live unanswered request. Stack paired
 columns below 800px in both themes.
 
@@ -505,7 +507,7 @@ Keep row selection, filtering and keyboard navigation immediate. Use 120–200ms
 
 ## Accessibility
 
-Use WCAG 2.2 AA as the web accessibility target. Check normal text contrast of at least 4.5:1, qualifying large text at least 3:1, and essential control/graphic contrast at least 3:1. Support keyboard operation, visible unobscured focus, accessible names, status announcements and errors that do not rely on color. Outside the desktop comparison report, check reflow at 320 CSS pixels, with appropriate exceptions for genuinely two-dimensional content. AA pointer targets are at least 24×24 CSS pixels or meet a permitted exception; the 40px control height above provides a more comfortable default for pointer use on macOS. These are selected checks, not a complete conformance checklist. Follow the [verification exclusions](CONTRIBUTING.md#checkout-and-checks); excluded checks are not outstanding work. See the [W3C reference](https://www.w3.org/WAI/WCAG22/quickref/).
+Use WCAG 2.2 AA as the web accessibility target. Check normal text contrast of at least 4.5:1, qualifying large text at least 3:1, and essential control/graphic contrast at least 3:1. Support keyboard operation, visible unobscured focus, accessible names, status announcements and errors that do not rely on color. Check reflow at 320 CSS pixels, with appropriate exceptions for genuinely two-dimensional content. AA pointer targets are at least 24×24 CSS pixels or meet a permitted exception; the 40px control height above provides a more comfortable default for pointer use on macOS. These are selected checks, not a complete conformance checklist. Follow the [verification exclusions](CONTRIBUTING.md#checkout-and-checks); excluded checks are not outstanding work. See the [W3C reference](https://www.w3.org/WAI/WCAG22/quickref/).
 
 Use named header/navigation/breadcrumb/main landmarks and labelled supporting asides. Keep one `h1` per page, `h2` sections and `h3` cards; report heading order follows its reading order. Menus support arrows, Home/End and Escape; native controls or equivalent accessible components retain their keyboard semantics.
 

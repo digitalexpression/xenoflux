@@ -36,7 +36,21 @@ test('unsupported versions and forged stored totals cannot promote a workflow su
   const result = presentWorkflowMeasurements(run);
   assert.equal(result.usageStatus, 'unvalidated');
   assert.equal(result.counters.total, null);
+  assert.match(result.usageNote, /for Codex unsupported/);
   assert.match(result.usageNote, /ownership and starting baselines/);
+});
+
+test('unvalidated accounting names the recorded client and does not infer a missing one from the version', () => {
+  for (const [source, clientIdentity, note] of [
+    [{ kind: 'claude-agent-sdk', version: '2.1.326' }, { client: 'claude-code' }, 'for Claude Code 2.1.326'],
+    [{ kind: 'copilot-sdk-stdio', version: '1.0.107' }, undefined, 'for GitHub Copilot 1.0.107'],
+    [{ kind: 'unknown', version: '2.1.326' }, undefined, 'accounting has not been validated'],
+  ]) {
+    const result = presentWorkflowMeasurements({ source, clientIdentity });
+    assert.equal(result.usageStatus, 'unvalidated');
+    assert.equal(result.counters.total, null);
+    assert.ok(result.usageNote.includes(note), result.usageNote);
+  }
 });
 
 test('missing usage, contradictory summaries and incomplete children stay unavailable', () => {
