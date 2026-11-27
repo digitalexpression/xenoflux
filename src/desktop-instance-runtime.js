@@ -123,15 +123,32 @@ export function createDesktopInstanceRuntime({
       throw fail('APP_IDENTITY_MISMATCH');
     return app;
   }
+  async function readBootTime() {
+    try {
+      const { stdout, stderr } = await execFile('/usr/sbin/sysctl', ['-n', 'kern.boottime'], {
+        encoding: 'utf8', maxBuffer: 4096, timeout: systemTimeoutMs, env: { LC_ALL: 'C' },
+      });
+      const match = typeof stdout === 'string' && stdout.match(/^\{\s*sec = (\d+), usec = (\d+)\s*\}(?: [^\r\n]+)?\n?$/);
+      if (!match || stderr) return null;
+      const [seconds, micros] = match.slice(1).map(Number);
+      const time = seconds * 1000 + micros / 1000;
+      return Number.isSafeInteger(seconds * 1000) && seconds > 0 && micros < 1000000 && time <= now() ? time : null;
+    } catch { return null; }
+  }
   async function snapshot() {
     let rows;
     try {
-      rows = processSnapshot ? await processSnapshot() : parsePs((await execFile('/bin/ps', ['-axo', 'pid=,ppid=,uid=,lstart=,state=,comm='], {
-        encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, timeout: systemTimeoutMs,
-        // ASCII locales escape the middle dot in every generated app path.
-        // Use English UTF-8 paths and explicit UTC process timestamps.
-        env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL: 'en_US.UTF-8', TZ: 'UTC' },
-      })).stdout);
+      if (processSnapshot) rows = await processSnapshot();
+      else {
+        const { stdout, stderr } = await execFile('/bin/ps', ['-axo', 'pid=,ppid=,uid=,lstart=,state=,comm='], {
+          encoding: 'utf8', maxBuffer: 4 * 1024 * 1024, timeout: systemTimeoutMs,
+          // ASCII locales escape the middle dot in every generated app path.
+          // Use English UTF-8 paths and explicit UTC process timestamps.
+          env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL: 'en_US.UTF-8', TZ: 'UTC' },
+        });
+        if (stderr || typeof stdout !== 'string' || !stdout.trim()) throw fail('PROCESS_INSPECTION_FAILED');
+        rows = parsePs(stdout);
+      }
     } catch (e) { if (e?.code === 'PROCESS_OBSERVATION_INVALID') throw e; throw fail('PROCESS_INSPECTION_FAILED'); }
     if (Array.isArray(rows)) {
       for (const row of rows) if (row?.state !== undefined && (typeof row.state !== 'string' || !/^[A-Z][A-Za-z+<>]*$/.test(row.state)))
@@ -221,10 +238,13 @@ export function createDesktopInstanceRuntime({
     if (!current || !matchesProcessIdentity(current, main)) throw identityChanged(main, current);
     return current;
   }
-  async function open(plan, { helperExecutable, application, signedShortcut = false, bootstrap, onBootstrapReady } = {}) {
+  async function open(plan, { helperExecutable, application, signedShortcut = false, bootstrap, onBootstrapReady, onDispatchRejected } = {}) {
     const inspected = await inspectApp();
+    if (!sameDesktopApp(plan?.app, inspected) || ['version', 'build', 'asarSha256'].some(key => plan.app[key] !== inspected[key])) {
+      onDispatchRejected?.();
+      throw fail('APP_IDENTITY_CHANGED');
+    }
     const before = await snapshot();
-    if (!sameDesktopApp(plan?.app, inspected)) throw fail('APP_IDENTITY_CHANGED');
     // Desktop needs the real account HOME to locate the macOS login keychain.
     // plan.userHome remains the isolated CLI route, not the Desktop OS context.
     const userHome = userInfo().homedir;
@@ -232,7 +252,7 @@ export function createDesktopInstanceRuntime({
       application?.appPath, application?.executable].every(absoluteCanonical)
       || typeof application?.bundleId !== 'string' || !application.bundleId) throw fail('INVALID_PLAN');
     const vendorName = signedShortcut ? 'XfxProfileLauncher' : basename(inspected.executable);
-    if (!sameDesktopApp(plan.app, inspected) || application.bundleId !== `com.xenoflux.profile.${String(plan.profileId ?? '').toLowerCase()}`
+    if (application.bundleId !== `com.xenoflux.profile.${String(plan.profileId ?? '').toLowerCase()}`
       || application.appPath === inspected.appPath || !basename(application.appPath).startsWith('Codex · ')
       || !basename(application.appPath).endsWith('.app')
       || application.executable !== join(application.appPath, 'Contents', 'MacOS', vendorName)) throw fail('APP_IDENTITY_CHANGED');
@@ -573,5 +593,5 @@ export function createDesktopInstanceRuntime({
     // a quitting process's argv. That fallback label is never a control target.
     throw fail('DESKTOP_CLOSE_TIMEOUT', remaining.map(row => awaitingExit(row, owned.get(row.pid)) ? owned.get(row.pid) : row));
   }
-  return { inspectApp, snapshot, canonicalProcess, open, observe, focus, close, assertResourcesIdle };
+  return { inspectApp, readBootTime, snapshot, canonicalProcess, open, observe, focus, close, assertResourcesIdle };
 }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { access, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
@@ -23,6 +23,9 @@ import { desktopInstancePlan, openDesktopInstance, prepareDesktopInstance, focus
 
 const app = { appPath: '/fixture/Codex.app', bundleId: 'com.openai.codex', executable: '/fixture/Codex.app/Contents/MacOS/Codex' };
 const startedAt = 'Fri Oct 09 12:00:00 2026';
+const preBootUpdate = '2026-10-09T12:01:00Z';
+const bootTime = Date.parse('2026-10-10T12:00:00Z');
+const volumeUuid = '00000000-0000-4000-8000-000000000001';
 const row = (pid, executable = app.executable, ppid = 1) => ({ pid, ppid, uid: process.getuid(), startedAt, executable });
 const cli = new URL('../bin/xfx.js', import.meta.url).pathname;
 const loader = new URL('../test-support/desktop-instance-cli-loader.mjs', import.meta.url).pathname;
@@ -45,6 +48,7 @@ async function fixture(t) {
   const original = row(10), calls = [], rows = [original]; let nextPid = 20;
   const runtime = {
     inspectApp: async () => app,
+    readVolumeUuids: async () => [volumeUuid, volumeUuid],
     snapshot: async () => structuredClone(rows),
     assertResourcesIdle: async (paths, { allowedProcesses = [] } = {}) => { calls.push({ operation: 'idle', paths, allowedProcesses }); },
     open: async (plan, { application, bootstrap, onBootstrapReady }) => {
@@ -114,6 +118,20 @@ async function fixture(t) {
 }
 const statePath = (f, id) => join(f.store.directory, 'desktop-instances', `${id}.json`);
 const lockPath = (f, name) => join(f.homes[name].root, '.run-lock');
+const changedDevices = identity => identity.map(([dev, ino]) => [dev + 1, ino]);
+
+async function priorBoot(f, opened, { legacy = false } = {}) {
+  const path = statePath(f, opened.profileId), state = JSON.parse(await readFile(path));
+  if (legacy) {
+    delete state.plan.durableRootIdentity;
+    state.plan.rootIdentity = changedDevices(state.plan.rootIdentity);
+  }
+  state.updatedAt = preBootUpdate;
+  await writeFile(path, JSON.stringify(state));
+  f.rows.splice(1);
+  f.runtime.readBootTime = async () => bootTime;
+  return { path, state };
+}
 
 test('prepare and reopen allow a passive browser host but preserve the reservation for its database handle', async t => {
   const f = await fixture(t), home = f.homes.A.home;
@@ -348,7 +366,11 @@ test('open reconciles stopped opening and running journals without manual recove
     f.rows.splice(1);
     const path = statePath(f, first.profileId), state = JSON.parse(await readFile(path));
     state.phase = phase;
-    if (phase === 'opening') { state.main = null; state.processes = []; }
+    if (phase === 'opening') {
+      state.main = null; state.processes = [];
+      delete state.plan.rootIdentity;
+      delete state.plan.durableRootIdentity;
+    }
     await writeFile(path, JSON.stringify(state), { mode: 0o600 });
     // A stopped, validated journal may also survive a crash after lock release.
     await rm(lockPath(f, 'A'), { recursive: true });
@@ -359,6 +381,255 @@ test('open reconciles stopped opening and running journals without manual recove
   assert.equal(f.calls.filter(call => call.operation === 'prepare').length, 4, 'initial fixture caches only');
   assert.equal(f.calls.filter(call => call.operation === 'close').length, 0);
   assert.deepEqual(f.rows.find(row => row.pid === f.original.pid), f.original);
+});
+
+test('open recovers a stopped pre-boot Desktop journal after its device numbers change', async t => {
+  const f = await fixture(t);
+  const first = await f.surface.open('A');
+  const registry = await readFile(f.store.file);
+  const { path, state } = await priorBoot(f, first, { legacy: true });
+  const updated = { ...app, version: 'updated', build: '2', asarSha256: 'b'.repeat(64) };
+  f.runtime.inspectApp = async () => updated;
+
+  const reopened = await f.surface.open('A');
+
+  const current = JSON.parse(await readFile(path));
+  assert.equal(reopened.status, 'opened');
+  assert.equal(reopened.home, first.home);
+  assert.notEqual(current.runId, state.runId);
+  assert.deepEqual(current.plan.app, updated);
+  assert.deepEqual(await readProfileOwners(f.homes.A.root), [current.owner]);
+  assert.deepEqual(await readFile(f.store.file), registry);
+  assert.equal(f.calls.filter(call => ['focus', 'close'].includes(call.operation)).length, 0);
+});
+
+test('durable roots match across device changes and reject unknown volumes or replaced directories', async t => {
+  const f = await fixture(t), opened = await f.surface.open('A');
+  const path = statePath(f, opened.profileId), state = JSON.parse(await readFile(path));
+  const roots = state.plan.durableRootIdentity;
+  state.plan.rootIdentity = changedDevices(state.plan.rootIdentity);
+  state.plan.durableRootIdentity = roots.map(({ volumeUuid, inode }) => ({ inode, futureMetadata: true, volumeUuid }));
+  await writeFile(path, JSON.stringify(state));
+  assert.equal((await f.surface.open('A')).status, 'focused');
+
+  f.runtime.readVolumeUuids = async () => [volumeUuid, '00000000-0000-4000-8000-000000000002'];
+  f.rows.splice(1);
+  await assert.rejects(f.surface.open('A'), /profile binding changed/);
+  await assert.rejects(f.surface.recover('A'), /profile binding changed/);
+
+  state.plan.durableRootIdentity = null;
+  await writeFile(path, JSON.stringify(state));
+  await assert.rejects(f.surface.open('A'), /invalid desktop instance record/i);
+
+  state.plan.durableRootIdentity = roots;
+  await writeFile(path, JSON.stringify(state));
+  f.runtime.readVolumeUuids = async () => [volumeUuid, volumeUuid];
+  const home = f.homes.A.home;
+  await rename(home, `${home}-old`);
+  await mkdir(home, { mode: 0o700 });
+  await writeFile(join(home, 'config.toml'), await readFile(join(`${home}-old`, 'config.toml')), { mode: 0o600 });
+  await assert.rejects(f.surface.recover('A'), /profile binding changed/);
+  await rm(home, { recursive: true });
+  await symlink(`${home}-old`, home);
+  await assert.rejects(f.surface.recover('A'), /invalid|private directory/i);
+  assert.deepEqual(await readProfileOwners(f.homes.A.root), [state.owner]);
+  assert.deepEqual(f.calls.filter(call => ['open', 'focus', 'close'].includes(call.operation)).map(call => call.operation), ['open', 'focus']);
+});
+
+test('prior-boot listing retires a signed shortcut with an obsolete helper and a recycled PID', async t => {
+  const f = await fixture(t), loadLauncher = f.options.loadLauncher;
+  f.options.loadLauncher = async (...args) => {
+    const launcher = await loadLauncher(...args);
+    return { ...launcher, signedShortcut: true, application: { ...launcher.application, executable: launcher.bootstrapExecutable } };
+  };
+  f.runtime.open = async () => {
+    const main = row(90);
+    f.rows.push(main);
+    return { main, processes: [main] };
+  };
+  const opened = await f.surface.open('A', f.options);
+  const path = statePath(f, opened.profileId), state = JSON.parse(await readFile(path));
+  state.updatedAt = preBootUpdate;
+  await writeFile(path, JSON.stringify(state));
+  const reused = { ...row(opened.main.pid, '/fixture/unrelated'), startedAt: 'Sun Oct 11 12:00:00 2026 UTC' };
+  f.rows.splice(1, 1, reused);
+  f.runtime.readBootTime = async () => Date.parse('2026-10-01T12:00:00Z');
+  await assert.rejects(f.surface.recover('A'), /ownership is uncertain/);
+  await access(lockPath(f, 'A'));
+
+  f.runtime.readBootTime = async () => bootTime;
+  await rm(state.launcherPaths.helperExecutable);
+  assert.equal((await f.surface.list()).instances[0].status, 'running');
+  await access(lockPath(f, 'A'));
+  assert.deepEqual((await f.surface.list({ observe: true })).instances, []);
+  assert.equal(JSON.parse(await readFile(path)).phase, 'closed');
+  await assert.rejects(access(lockPath(f, 'A')), { code: 'ENOENT' });
+  assert.deepEqual(f.rows, [f.original, reused]);
+  assert.equal(f.calls.filter(call => ['focus', 'close'].includes(call.operation)).length, 0);
+});
+
+test('legacy device drift refuses unproven boot, changed inodes and active or unverified ownership', async t => {
+  const f = await fixture(t), opened = await f.surface.open('A');
+  const path = statePath(f, opened.profileId), state = JSON.parse(await readFile(path));
+  delete state.plan.durableRootIdentity;
+  state.plan.rootIdentity = changedDevices(state.plan.rootIdentity);
+  state.updatedAt = preBootUpdate;
+  await writeFile(path, JSON.stringify(state));
+  const originalJournal = await readFile(path);
+  const ownedRows = f.rows.slice(1);
+  const oldOwnerPath = join(lockPath(f, 'A'), 'owner.json');
+
+  f.runtime.readBootTime = async () => bootTime;
+  await assert.rejects(f.surface.recover('A'), /ownership is uncertain/);
+  f.rows.splice(1, 1);
+  assert.equal(f.rows[1], ownedRows[1]);
+  await assert.rejects(f.surface.recover('A'), /ownership is uncertain/);
+  f.rows.splice(1);
+  f.runtime.readBootTime = async () => null;
+  await assert.rejects(f.surface.recover('A'), /profile binding changed/);
+  f.runtime.readBootTime = async () => bootTime;
+
+  const changed = structuredClone(state);
+  changed.plan.rootIdentity[1][1]++;
+  await writeFile(path, JSON.stringify(changed));
+  await assert.rejects(f.surface.recover('A'), /profile binding changed/);
+  await writeFile(path, originalJournal);
+
+  await writeFile(oldOwnerPath, JSON.stringify({ ...state.owner, runId: randomUUID() }));
+  await assert.rejects(f.surface.recover('A'), /reservation belongs to another operation/);
+  await writeFile(oldOwnerPath, JSON.stringify(state.owner));
+
+  const idle = f.runtime.assertResourcesIdle;
+  f.runtime.assertResourcesIdle = async () => { throw new Error('database holder remains'); };
+  await assert.rejects(f.surface.recover('A'), /database holder remains/);
+  f.runtime.assertResourcesIdle = async () => {
+    await writeFile(oldOwnerPath, JSON.stringify({ ...state.owner, runId: randomUUID() }));
+  };
+  await assert.rejects(f.surface.recover('A'), /reservation changed/);
+  assert.deepEqual(await readFile(path), originalJournal);
+  assert.equal(f.calls.filter(call => ['focus', 'close'].includes(call.operation)).length, 0);
+
+  f.runtime.assertResourcesIdle = idle;
+  await writeFile(oldOwnerPath, JSON.stringify(state.owner));
+  await releaseProfileParticipant(f.homes.A.root, state.owner);
+  assert.equal((await f.surface.recover('A')).status, 'recovered');
+  assert.equal(JSON.parse(await readFile(path)).phase, 'closed');
+  await assert.rejects(access(lockPath(f, 'A')), { code: 'ENOENT' });
+  assert.equal((await f.surface.recover('A')).status, 'recovered');
+});
+
+test('retirement preserves the old claim when a managed app appears during the holder scan', async t => {
+  const f = await fixture(t), opened = await f.surface.open('A');
+  const { path, state } = await priorBoot(f, opened, { legacy: true });
+  const originalJournal = await readFile(path);
+  const control = join(`${f.options.lockPath}.instances`, `${state.runId}.json`);
+  const receipt = join(f.store.directory, 'desktop-instances', `${state.profileId}.${state.runId}.launch`);
+  f.runtime.assertResourcesIdle = async () => {
+    f.rows.push({ ...row(99, state.main.executable), startedAt: 'Sun Oct 11 12:00:00 2026 UTC' });
+  };
+
+  await assert.rejects(f.surface.recover('A'), /process ownership is uncertain/);
+
+  assert.deepEqual(await readFile(path), originalJournal);
+  assert.deepEqual(await readProfileOwners(f.homes.A.root), [state.owner]);
+  await access(control);
+  await access(receipt);
+  assert.deepEqual(f.calls.filter(call => ['open', 'focus', 'close'].includes(call.operation)).map(call => call.operation), ['open']);
+});
+
+test('legacy device drift requires real calendar timestamps for the journal and tracked processes', async t => {
+  const f = await fixture(t), opened = await f.surface.open('A');
+  const { path, state } = await priorBoot(f, opened, { legacy: true });
+  const check = async invalid => {
+    await writeFile(path, JSON.stringify(invalid));
+    await assert.rejects(f.surface.recover('A'), /profile binding changed/);
+    assert.deepEqual(JSON.parse(await readFile(path)), invalid);
+    assert.deepEqual(await readProfileOwners(f.homes.A.root), [state.owner]);
+  };
+  for (const updatedAt of ['1', '2026-02-30T12:01:00Z', '2026-10-09T24:00:00Z']) await check({ ...state, updatedAt });
+  for (const startedAt of ['1', 'Mon Feb 30 12:00:00 2026 UTC']) {
+    const invalid = structuredClone(state);
+    invalid.processes.at(-1).startedAt = startedAt;
+    await check(invalid);
+  }
+  const valid = structuredClone(state);
+  valid.updatedAt = '2026-10-09T15:01:00.123+03:00';
+  valid.processes.at(-1).startedAt = '2026-10-09T12:00:00.12Z';
+  await writeFile(path, JSON.stringify(valid));
+  assert.equal((await f.surface.recover('A')).status, 'recovered');
+});
+
+test('prior-boot reopen exempts only the verified Finder bootstrap for this open', async t => {
+  const f = await fixture(t), loadLauncher = f.options.loadLauncher;
+  f.options.loadLauncher = async (...args) => {
+    const launcher = await loadLauncher(...args);
+    return { ...launcher, signedShortcut: true, application: { ...launcher.application, executable: launcher.bootstrapExecutable } };
+  };
+  let nextPid = 30000;
+  f.runtime.open = async () => {
+    const main = row(nextPid++);
+    f.rows.push(main);
+    return { main, processes: [main] };
+  };
+  const opened = await f.surface.open('A', f.options);
+  const { path, state } = await priorBoot(f, opened);
+  const bootstrap = { ...row(process.ppid, state.launcherPaths.bootstrapExecutable), startedAt: 'Sun Oct 11 12:00:00 2026 UTC' };
+  const other = { ...bootstrap, pid: nextPid + 1 };
+  const handshakes = [];
+  const options = { ...f.options, launcherEnvironment: { XFX_DESKTOP_LAUNCHER_PID: String(bootstrap.pid),
+    XFX_DESKTOP_LAUNCHER_EXECUTABLE: bootstrap.executable }, onBootstrapReady: async message => handshakes.push(message) };
+  f.rows.push(bootstrap, other);
+  await assert.rejects(f.surface.open('A', options), /process ownership is uncertain/);
+  f.rows.pop();
+  await assert.rejects(f.surface.recover('A'), /process ownership is uncertain/);
+  assert.deepEqual(JSON.parse(await readFile(path)), state);
+  assert.deepEqual(await readProfileOwners(f.homes.A.root), [state.owner]);
+  assert.deepEqual(handshakes, []);
+
+  const reopened = await f.surface.open('A', options);
+
+  assert.equal(reopened.status, 'opened');
+  assert.notEqual(reopened.main.pid, bootstrap.pid);
+  assert.deepEqual(handshakes, [{ kind: 'xfx-profile-bootstrap', status: 'opened', profileId: opened.profileId, pid: bootstrap.pid }]);
+});
+
+test('a vendor change before dispatch releases the attempt and a fresh open preserves stock Codex', async t => {
+  const f = await fixture(t);
+  const previous = { ...app, version: 'old', build: '1', asarSha256: 'a'.repeat(64) };
+  const updated = { ...app, version: 'new', build: '2', asarSha256: 'b'.repeat(64) };
+  const loadLauncher = f.options.loadLauncher;
+  f.options.loadLauncher = async (...args) => {
+    const launcher = await loadLauncher(...args);
+    return { ...launcher, signedShortcut: true, application: { ...launcher.application, executable: launcher.bootstrapExecutable } };
+  };
+  let current = previous, dispatched = 0;
+  f.runtime.inspectApp = async () => current;
+  const runtime = createDesktopInstanceRuntime({ inspectApp: async () => current, processSnapshot: f.runtime.snapshot,
+    execFile: async (_file, args) => {
+      dispatched++;
+      assert.deepEqual(args.slice(0, 2), ['--open-signed-app', updated.appPath]);
+      const main = { ...row(501), startedAt: '2026-10-09T12:00:00Z' };
+      f.rows.push(main);
+      return { stdout: JSON.stringify({ pid: main.pid, executable: main.executable, startSeconds: Date.parse(main.startedAt) / 1000 }) };
+    } });
+  f.runtime.open = (...args) => {
+    current = updated;
+    return runtime.open(...args);
+  };
+  const id = (await f.store.read()).profiles.find(profile => profile.name === 'A').id;
+  await assert.rejects(f.surface.open('A', f.options), error => error.cause?.code === 'APP_IDENTITY_CHANGED' && !error.reservationPreserved);
+  const rejected = JSON.parse(await readFile(statePath(f, id)));
+  assert.equal(rejected.phase, 'closed');
+  assert.equal(dispatched, 0);
+  await assert.rejects(access(lockPath(f, 'A')), { code: 'ENOENT' });
+  await assertNoConcurrentDesktops(f.options);
+
+  const stock = row(500);
+  f.rows.push(stock);
+  assert.equal((await f.surface.open('A', f.options)).main.pid, 501);
+  assert.deepEqual(f.rows.slice(0, 2), [f.original, stock]);
+  assert.deepEqual(JSON.parse(await readFile(statePath(f, id))).plan.app, updated);
+  assert.equal(dispatched, 1);
 });
 
 test('an updated vendor is selected after safely recovering an old unverified signed launch', async t => {
@@ -375,7 +646,7 @@ test('an updated vendor is selected after safely recovering an old unverified si
   };
   await prepareDesktopInstance(f.store, 'A', f.options);
   const registry = await readFile(f.store.file);
-  f.runtime.open = async () => { throw Object.assign(new Error('fixture launch verification failed'), { code: 'DESKTOP_OPEN_FAILED' }); };
+  f.runtime.open = async () => { throw Object.assign(new Error('fixture launch verification failed'), { code: 'APP_IDENTITY_CHANGED' }); };
   await assert.rejects(openDesktopInstance(f.store, 'A', f.options), /reservation preserved/);
   const id = (await f.store.read()).profiles.find(profile => profile.name === 'A').id;
   const failed = JSON.parse(await readFile(statePath(f, id)));
@@ -457,23 +728,31 @@ test('normal Desktop quit reconciliation preserves a shared review reservation a
   assert.ok(f.rows.some(item => item.pid === b.main.pid));
 });
 
-test('quit reconciliation resumes after the Desktop participant was released before its journal closed', async t => {
+for (const legacy of [false, true]) test(`quit reconciliation resumes after Desktop released its shared claim (${legacy ? 'prior boot with device drift' : 'same boot'})`, async t => {
   const f = await fixture(t), a = await openDesktopInstance(f.store, 'A', f.options);
-  const state = JSON.parse(await readFile(statePath(f, a.profileId)));
-  const desktopOwner = JSON.parse(await readFile(join(lockPath(f, 'A'), 'owner.json')));
+  const path = statePath(f, a.profileId);
+  const state = legacy ? (await priorBoot(f, a, { legacy: true })).state : JSON.parse(await readFile(path));
+  f.rows.splice(1);
+  const desktopOwner = state.owner;
   const runId = randomUUID(), reviewOwner = { kind: 'review-task', runId, home: f.homes.A.home, storePath: f.store.directory,
     profileId: a.profileId, host: hostname(), pid: process.pid };
   await acquireProfileParticipant(f.homes.A.root, reviewOwner, desktopOwner);
   const taskRoot = join(f.store.directory, 'review-tasks', runId);
   await mkdir(taskRoot, { recursive: true, mode: 0o700 });
-  await writeFile(join(taskRoot, 'task.json'), JSON.stringify({ kind: 'xfx-review-task', id: runId,
-    reservation: { owner: reviewOwner }, profile: { reservationRoot: f.homes.A.root }, process: null }), { mode: 0o600 });
-  f.rows.splice(0, f.rows.length, ...f.rows.filter(item => !state.processes.some(process => process.pid === item.pid)));
+  const taskPath = join(taskRoot, 'task.json');
+  const task = { kind: 'xfx-review-task', id: runId, reservation: { owner: reviewOwner },
+    profile: { reservationRoot: f.homes.A.root }, process: null };
+  await writeFile(taskPath, JSON.stringify(task), { mode: 0o600 });
   await releaseProfileParticipant(f.homes.A.root, desktopOwner);
+  await writeFile(taskPath, JSON.stringify({ ...task, profile: { reservationRoot: f.homes.B.root } }));
+  await assert.rejects(reconcileDesktopInstance(f.store, a.profileId, f.options), /Review participant record changed/);
+  assert.deepEqual(JSON.parse(await readFile(path)), state);
+  assert.deepEqual(await readProfileOwners(f.homes.A.root), [reviewOwner]);
+  await writeFile(taskPath, JSON.stringify(task));
 
   await reconcileDesktopInstance(f.store, a.profileId, f.options);
 
-  assert.equal(JSON.parse(await readFile(statePath(f, a.profileId))).phase, 'closed');
+  assert.equal(JSON.parse(await readFile(path)).phase, 'closed');
   assert.deepEqual(JSON.parse(await readFile(join(lockPath(f, 'A'), 'owner.json'))), reviewOwner);
   await assert.rejects(access(join(`${f.options.lockPath}.instances`, `${state.runId}.json`)), { code: 'ENOENT' });
 });
