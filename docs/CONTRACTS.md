@@ -63,9 +63,13 @@ refresh credentials. Report the surface that provides the identity.
 Profile cards may retain an expired account observation as **last checked** while
 its executable and roots still match. Displaying that observation never renews
 account qualification or permits task admission.
-An interrupted Codex account check retains its exclusive reservation. Recover it
-only for the matching local profile or Default after verifying a stopped owner,
-unchanged recorded roots, and idle native resources.
+A named Codex account check may share a reservation with its verified Desktop
+instance. The check uses a disposable native home and reads the selected
+profile's saved sign-in and configuration through write-protected links.
+An interrupted check retains its own reservation. Recover it only for the
+matching local profile or Default after verifying a stopped owner, unchanged
+recorded roots, and quiescent resources apart from the exact verified Desktop
+peer, if present.
 
 ## Profile creation, copying and Undo
 
@@ -310,7 +314,12 @@ routes do not isolate every account/group resource.
 
 Graceful quit waits for owned/new/reparented descendants and profile handles; zombies
 may count as stopped. Timeouts, reused identities and incomplete handle scans preserve
-records. Observed listing, review Start and open can reconcile confirmed normal quits;
+records. Managed Codex Desktop journals bind profile directories by volume UUID and
+inode across remounts. A legacy device-number change permits recovery only when the
+directory inodes match and the kernel boot time and launch receipt establish that the
+run ended before this boot. Recovery still requires exact ownership and complete
+holder checks. A recycled PID never gives the old record authority over the new process.
+Observed listing, review Start and open can reconcile confirmed normal quits;
 other execution participants retain their own reservations. Recovery changes only exact
 stopped owned metadata without launching/quitting apps. Plugin-cache cwd or a mapping
 of the verified executable alone need not block idle checks; descriptors, other mappings

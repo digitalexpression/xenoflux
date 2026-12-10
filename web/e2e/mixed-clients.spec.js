@@ -197,7 +197,7 @@ test('mixed clients expose native choices and keep path and command decisions se
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.getByRole('button', { name: 'Inspect session', exact: true }).first().click();
     await expect(page.getByText(/Retained xfx capture/).first()).toBeVisible();
-    await page.getByRole('navigation', { name: 'Session sections' }).getByRole('link', { name: 'Activity', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Session views' }).getByRole('link', { name: 'Session replay', exact: true }).click();
     await expect(page.getByRole('region', { name: 'Session timeline', exact: true })).toHaveCount(1);
     await expect(page.getByRole('region', { name: 'Right timeline', exact: true })).toHaveCount(0);
   } finally { await app.close(); }
@@ -233,6 +233,15 @@ test('profile-bound native sessions and mixed setup inventories remain usable in
     await page.keyboard.press('Space');
     await expect(claude).toBeChecked();
     await copilot.check();
+    const leftSearch = page.getByRole('searchbox', { name: 'Search title or project in the left list' });
+    await leftSearch.fill('a session title that does not exist');
+    await expect(claude).toHaveCount(0);
+    await expect(page.getByText('2 of 2 chosen')).toBeVisible();
+    await page.getByRole('button', { name: 'Clear selection on the left' }).click();
+    await expect(page.getByText('1 of 2 chosen')).toBeVisible();
+    await page.getByRole('button', { name: 'Clear search', exact: true }).click();
+    await expect(leftSearch).toBeFocused();
+    await claude.check();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.getByRole('button', { name: 'Compare selected sessions' }).click();
     await expect(page.getByRole('heading', { name: 'Imported native sessions' })).toBeVisible();

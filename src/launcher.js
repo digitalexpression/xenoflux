@@ -194,8 +194,7 @@ export async function launchHome(store, name, { signal, terminalEnvironment, onS
       if (owners.length) {
         desktopOwner = owners[0];
         await assertSavedCodexSignIn(plan.home);
-        const desktop = await observeCodexDesktopPeer(store, plan, desktopOwner, instanceRuntime, { joining: true });
-        await instanceRuntime.assertResourcesIdle(codexResourcePaths(plan), { allowedProcesses: desktop.processes, profileHome: plan.home });
+        await observeCodexDesktopPeer(store, plan, desktopOwner, instanceRuntime, { joining: true });
       }
     }
     await prepareReport();
@@ -233,8 +232,7 @@ export async function launchHome(store, name, { signal, terminalEnvironment, onS
       if (peer) {
         if (!report.embedded) throw Object.assign(new Error('This Codex CLI does not advertise an independent Terminal runtime.'), { code: 'CLI_DESKTOP_UNSUPPORTED' });
         await assertSavedCodexSignIn(plan.home);
-        const desktop = await observeCodexDesktopPeer(store, plan, peer, instanceRuntime, { joining: true });
-        await instanceRuntime.assertResourcesIdle(codexResourcePaths(plan), { allowedProcesses: desktop.processes, profileHome: plan.home });
+        await observeCodexDesktopPeer(store, plan, peer, instanceRuntime, { joining: true });
         await ramLogs.joinHome(logs);
       } else {
         if (report.embedded) await instanceRuntime.assertResourcesIdle(codexResourcePaths(plan), { profileHome: plan.home });

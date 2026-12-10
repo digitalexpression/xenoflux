@@ -35,7 +35,7 @@ import { findHistory, listHistory, recordedHistoryClient } from './history.js';
 import { listHomes, registerHome } from './homes.js';
 import { createCodexDesktopSurface } from './desktop-surface.js';
 import { applyCopy, planCopy, planUndo, resolveNativeSettingsHome, undoCopy, validateAdvancedSelection } from './native-copy.js';
-import { observeProfileClients } from './ui-clients.js';
+import { createResourceScan, observeProfileClients } from './ui-clients.js';
 import { discoverCodexExecutable } from './launcher.js';
 import { nativePath } from './node-runtime.js';
 import { UiError } from './ui-server.js';
@@ -69,6 +69,10 @@ const accountFinding = (observation, fallback = 'unchecked') => ({ state: observ
 function nativeSignInText(observation) {
   const status = ({ 'signed-in': 'Signed in', 'signed-out': 'Signed out', unverified: 'Sign-in route unverified' })[observation?.state];
   return status ? status + (observation.stale ? ' (last checked)' : '') : 'Sign-in not checked';
+}
+function nativeSignInAction(client, observation) {
+  return observation && !observation.stale && observation.state !== 'signed-in'
+    ? { id: 'signin', label: client === 'copilot' ? 'Sign in with GitHub' : 'Sign in' } : null;
 }
 const accountCheckFeedback = (name, result) => result.state === 'signed-in'
   ? { status: 'success', message: `${name}: Signed in.` }
@@ -213,7 +217,8 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
   const admitted = new Set();
   const activeImports = new Set();
   const cliRuntime = recoveryContext.instanceRuntime ?? createDesktopInstanceRuntime();
-  let refreshingProfiles, stopProfileWatch, clientIcons;
+  const profileRecoveryRetries = new Map();
+  let refreshingProfiles, refreshingProfilesInBackground, stopProfileWatch, clientIcons;
   async function reconcileProfile(name, { managedDesktopClaim = true, onlyIfStopped = false } = {}) {
     if (!name) return;
     const profile = (await store.read()).profiles.find(profile => profile.name === name || profile.id === name);
@@ -243,7 +248,22 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
         else if (managedDesktopClaim && desktopKind && owners.some(owner => owner?.kind === desktopKind))
           await managedDesktop.recover(profile.id, { apply: true, ...(onlyIfStopped ? { onlyIfStopped } : {}) });
         return;
-      } catch { return; } // The normal action still checks ownership before it changes anything.
+      } catch { return 'failed'; } // The normal action still checks ownership before it changes anything.
+    }
+  }
+  async function reconcileProfileInBackground(id) {
+    const retry = profileRecoveryRetries.get(id);
+    if (retry?.pending || retry?.at > Date.now()) return;
+    const pending = { pending: true };
+    profileRecoveryRetries.set(id, pending);
+    try {
+      if (await reconcileProfile(id, { onlyIfStopped: true }) === 'failed') {
+        const failures = (retry?.failures ?? 0) + 1;
+        const at = Date.now() + Math.min(profileWatchIntervalMs * 2 ** failures, 5 * 60_000);
+        profileRecoveryRetries.set(id, { failures, at });
+      }
+    } finally {
+      if (profileRecoveryRetries.get(id) === pending) profileRecoveryRetries.delete(id);
     }
   }
   const closeCliAction = runId => ({ id: 'close-terminal', label: 'Close CLI', runId });
@@ -821,11 +841,11 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
       if (stopProfileWatch) return stopProfileWatch;
       let pending, stopped = false;
       const timer = setInterval(() => {
-        if (stopped || closing || pending || refreshingProfiles) return;
+        if (stopped || closing || pending || refreshingProfiles || refreshingProfilesInBackground) return;
         pending = (async () => {
           for (const profile of (await store.read()).profiles) {
             if (stopped || closing) break;
-            await reconcileProfile(profile.id, { onlyIfStopped: true });
+            await reconcileProfileInBackground(profile.id);
           }
         })().catch(() => {}).finally(() => { pending = undefined; });
       }, profileWatchIntervalMs);
@@ -894,14 +914,25 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
         setups: { text: `${count} ${count === 1 ? 'profile' : 'profiles'} · read-only, nothing is copied, activated or signed in` }, recent };
     },
 
-    async refreshProfiles() {
-      return refreshingProfiles ??= provider.profiles({ reconcile: true }).finally(() => { refreshingProfiles = undefined; });
+    async refreshProfiles({ background = false } = {}) {
+      if (refreshingProfiles) return refreshingProfiles;
+      if (background) {
+        return refreshingProfilesInBackground ??= provider.profiles({ reconcile: true, background })
+          .finally(() => { refreshingProfilesInBackground = undefined; });
+      }
+      return refreshingProfiles = (async () => {
+        await refreshingProfilesInBackground?.catch(() => {});
+        return provider.profiles({ reconcile: true });
+      })().finally(() => { refreshingProfiles = undefined; });
     },
 
-    async profiles({ reconcile = false } = {}) {
+    async profiles({ reconcile = false, background = false } = {}) {
       if (reconcile) {
         const { profiles } = await store.read();
-        for (const profile of profiles) await reconcileProfile(profile.id, { managedDesktopClaim: false });
+        for (const profile of profiles) {
+          if (background) await reconcileProfileInBackground(profile.id);
+          else await reconcileProfile(profile.id, { managedDesktopClaim: false });
+        }
       }
       const { homes, data, defaultHome } = await profileRecords();
       const defaults = await Promise.all(['claude-code', 'copilot'].map(async client => ({ client, folder: await nativeProfiles.stockFolder(client) })));
@@ -911,14 +942,15 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
         catch { /* Missing or unreadable installation stays unavailable. */ }
       }
       let instances;
-      try { instances = (await desktopSurface.list({ ...lockOptions, observe: reconcile })).instances; } catch {}
+      try { instances = (await desktopSurface.list({ ...lockOptions, observe: reconcile, reconcileStopped: !background })).instances; } catch {}
       const byId = new Map(data.profiles.map(profile => [profile.id, profile]));
+      const inspectResources = createResourceScan([defaultHome, ...homes.map(home => home.home)]);
       const card = async ({ name, isDefault, home, root, state, reason, profile }) => {
         const named = Boolean(profile?.native);
         const instance = instances?.find(item => item.profileId === profile?.id);
         const desktopStatus = instance?.observed?.status;
         const desktopRunning = desktopStatus === 'running' ? true : desktopStatus === 'stopped' ? false : null;
-        const clients = state === 'ready' && home ? await observeClients(home, { sharedCodexHome: named, desktopRunning })
+        const clients = state === 'ready' && home ? await observeClients(home, { sharedCodexHome: named, desktopRunning, inspect: inspectResources })
           : { cli: { state: 'unknown', text: 'unknown' }, desktop: { state: 'unknown', text: 'unknown' } };
         if (clients.desktop.state !== 'running' && (instance && desktopRunning === null || named && !instances))
           clients.desktop = { state: 'unknown', text: 'Desktop ownership could not be verified.' };
@@ -973,6 +1005,7 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
             ...(app ? [{ id: 'open-desktop', label: `Open regular ${desktopName} Desktop`, appKey: app.appKey }] : []),
           ], moreMenu: null });
       }
+      const inspectIdleResources = managedDesktop.createDisplayResourceInspector?.();
       for (const selected of data.profiles.filter(profile => profile.client && profile.client !== 'codex')) {
         const client = selected.client;
         let profile, setup, observation;
@@ -984,8 +1017,8 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
         const ready = Boolean(setup);
         const desktopName = client === 'claude-code' ? 'Claude' : 'GitHub Copilot';
         const installation = desktopInstallations.find(app => app.client === (client === 'claude-code' ? 'claude' : 'copilot'));
-        let desktopStatus = await managedDesktop.status(selected.id, { installation, observeCli: true });
-        if (reconcile && desktopStatus?.state === 'recoverable-stopped') {
+        let desktopStatus = await managedDesktop.status(selected.id, { installation, observeCli: true, inspectIdleResources });
+        if (reconcile && !background && desktopStatus?.state === 'recoverable-stopped') {
           await reconcileProfile(selected.id);
           desktopStatus = await managedDesktop.status(selected.id, { installation, observeCli: true });
         }
@@ -1012,8 +1045,8 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
         if (ready && !cliReserved && (!desktopClaimed || desktopStatus?.state === 'running'
           || client === 'claude-code' && desktopStatus?.state === 'recoverable-stopped'))
           cliActions.push({ id: 'open-terminal', label: `Open in Terminal (${PROFILE_CLIENT_NAMES[client]})…` });
-        if (ready && !desktopClaimed && !cliReserved && observation && !observation.stale && observation.state !== 'signed-in')
-          cliActions.push({ id: 'signin', label: client === 'copilot' ? 'Sign in with GitHub' : 'Sign in' });
+        const signInAction = nativeSignInAction(client, observation);
+        if (ready && !desktopClaimed && !cliReserved && signInAction) cliActions.push(signInAction);
         const repositories = selected.repositories;
         cards.push({ name: selected.name, client, folder: selected.native?.configRoot ?? null, isDefault: false, state: ready || desktopReady ? 'ready' : 'unavailable',
           reason: ready || desktopReady ? null : 'The native root or executable no longer matches this binding.',
@@ -1393,13 +1426,26 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
         throw new UiError(400, 'Choose a native CLI profile.', 'invalid-selection');
       try {
         await reconcileProfile(name);
-        if (client === 'codex') return await codexAccounts.check(name);
-        const selected = (await store.read()).profiles.find(profile => profile.name === name && profile.client === client);
-        if (selected?.native) {
-          const desktop = await managedDesktop.status(selected.id);
-          if (!['available', 'unavailable'].includes(desktop.state)) throw new Error('Finish the active client before checking sign-in');
+        if (client === 'codex') {
+          const observation = await codexAccounts.check(name);
+          return { state: observation.state, accountUpdate: {
+            account: displayAccount(observation).account ?? null, accountFinding: accountFinding(observation),
+            ...(name === 'Default' ? { signIn: observation.saved ? 'Sign-in saved' : 'No sign-in saved' } : {}),
+          } };
         }
-        return await nativeProfiles.check(name, client);
+        if (name !== 'Default') {
+          const selected = (await store.read()).profiles.find(profile => profile.name === name && profile.client === client);
+          if (selected?.native) {
+            const desktop = await managedDesktop.status(selected.id);
+            if (!['available', 'unavailable'].includes(desktop.state)) throw new Error('Finish the active client before checking sign-in');
+          }
+        }
+        const { accountLabel, runtimeVersion, ...status } = await nativeProfiles.check(name, client);
+        return { ...status, accountUpdate: {
+          account: displayAccount({ accountLabel }).account ?? null, accountFinding: accountFinding(status), signIn: nativeSignInText(status),
+          ...(name === 'Default' ? {} : { accountScope: status.accountScope, setupVersion: runtimeVersion ?? 'not observed',
+            signInAction: nativeSignInAction(client, status) }),
+        } };
       }
       catch (error) { throw new UiError(422, error.message, 'native-account-check-failed'); }
     },

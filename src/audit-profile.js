@@ -331,6 +331,7 @@ const inspectNativeResourcesDefault = paths => inspectNativeResources(paths);
 
 function parseLsof(text, paths) {
   if (typeof text !== 'string') throw new Error('Native profile resource inspection returned invalid output');
+  const targets = new Set(paths);
   const pids = new Set();
   let current = null, records = 0;
   const clients = [];
@@ -339,7 +340,7 @@ function parseLsof(text, paths) {
     if (!current.command || current.uid !== String(process.getuid()) || !current.names.length)
       throw new Error('Native profile resource inspection returned incomplete process metadata');
     records += 1;
-    const matched = current.names.filter(name => paths.includes(name));
+    const matched = current.names.filter(name => targets.has(name));
     if (matched.length) {
       pids.add(current.pid);
       clients.push({ pid: current.pid, command: current.command, uid: Number(current.uid), paths: [...new Set(matched)] });

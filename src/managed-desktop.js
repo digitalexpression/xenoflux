@@ -199,16 +199,16 @@ export function createManagedDesktop(store, {
       || (await scopedCrashpads(current, saved.app, stopped)).length) return uncertain('Desktop processes changed during the stopped check; preserve its reservation');
     return { state: 'recoverable-stopped', runId: claim.owner.runId, ...cliState };
   }
-  async function observeIdleCli(current) {
+  async function observeIdleCli(current, inspectIdleResources) {
     try {
-      await runtime.assertResourcesIdle([current.value.root]);
+      await inspectIdleResources([current.value.root]);
       await assertBinding(current);
       const { owner, cli, blocked } = await reservations(current);
       if (owner || cli || blocked) throw new Error('Profile ownership changed during the CLI check.');
       return { cliState: 'not-running' };
     } catch (error) { return { cliState: 'unknown', cliReason: error.message }; }
   }
-  async function status(name, { installation, observeCli = false } = {}) {
+  async function status(name, { installation, observeCli = false, inspectIdleResources = paths => runtime.assertResourcesIdle(paths) } = {}) {
     try {
       const current = await binding(name);
       const { owner, cli, blocked } = await reservations(current);
@@ -224,7 +224,7 @@ export function createManagedDesktop(store, {
       }
       await cliProcesses(current, cli, true);
       const cliStatus = cli ? { cliReserved: true, cliRunning: true, ...(observeCli ? { cliState: 'running' } : {}) }
-        : observeCli ? await observeIdleCli(current) : {};
+        : observeCli ? await observeIdleCli(current, inspectIdleResources) : {};
       return installation?.status === 'available' && /^[a-f0-9]{64}$/.test(installation.appKey ?? '')
         ? { state: 'available', appKey: installation.appKey, ...cliStatus }
         : { state: 'unavailable', reason: `${current.vendor === 'claude' ? 'Claude' : 'GitHub Copilot'} Desktop is unavailable in the selected installation`, ...cliStatus };
@@ -543,5 +543,6 @@ export function createManagedDesktop(store, {
       throw new Error('Claude Desktop did not confirm the session handoff');
     });
   }
-  return { open, status, recover, focus, close, observePeer, handoffClaude };
+  return { open, status, recover, focus, close, observePeer, handoffClaude,
+    createDisplayResourceInspector: () => runtime.createDisplayResourceInspector?.() };
 }

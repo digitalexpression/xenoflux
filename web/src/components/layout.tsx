@@ -59,24 +59,25 @@ export function AppSidebar({ current, collapsed }: { current: NavKey; collapsed:
       <section className="app-activity" aria-labelledby="activity-title">
         <h2 id="activity-title" className="meta font-medium">
           <Link to="/activity" className={collapsed ? 'nav-link' : undefined} aria-current={current === 'activity' ? 'page' : undefined}
-            aria-label={collapsed ? 'Activity' : undefined} title={collapsed ? 'Activity' : undefined}>
+            aria-label={collapsed ? 'Activity' : undefined} title={collapsed ? 'Activity' : undefined}
+            aria-describedby={jobs.length ? 'activity-job-count' : undefined}>
             <Activity size={16} aria-hidden="true" /><span hidden={collapsed}>Activity</span>
+            {jobs.length ? <span className="app-activity-count" aria-hidden="true">{jobs.length}</span> : null}
           </Link>
         </h2>
-        {!collapsed && (jobs.length ? (
-          <>
+        {jobs.length ? <span id="activity-job-count" className="sr-only">{jobs.length} {jobs.length === 1 ? 'job' : 'jobs'} in progress</span> : null}
+        {!collapsed && <div className="app-activity-details">{jobs.length ? <>
             <p className="text-ui font-semibold">{jobs.length} {jobs.length === 1 ? 'job' : 'jobs'} in progress{info?.maxActiveJobs ? ` · capacity ${info.maxActiveJobs}` : ''}</p>
             <ul className="list-none p-0 flex flex-col gap-1">
               {jobs.map(job => <li key={job.href}><Link className="text-ui wrap-anywhere" to={job.href}>
-                {job.kind === 'review' ? 'Review' : 'Comparison'} · {job.task} · {job.profiles.join(' then ')}
+                {job.kind === 'review' ? 'Review' : 'Comparison'} · {job.task} · {job.profiles.join(' and ')}
               </Link></li>)}
             </ul>
-          </>
-        ) : <div className="meta">No jobs running.</div>)}
+        </> : <div className="meta">No jobs running.</div>}</div>}
       </section>
       <div className="app-sidebar-foot" hidden={collapsed}>
         <ThemeSelect />
-        <span className="meta">{info?.mode === 'demo' ? 'Demo data · nothing on this Mac is read or changed' : 'Local app · this Mac only'}</span>
+        <span className="meta max-[600px]:sr-only">{info?.mode === 'demo' ? 'Demo data · nothing on this Mac is read or changed' : 'Local app · this Mac only'}</span>
       </div>
     </header>
   );
@@ -91,12 +92,14 @@ function ComparisonTray({ collapsed }: { collapsed: boolean }) {
   const tray = useTray();
   const { pathname } = useLocation();
   if ((!tray.left && !tray.right) || pathname === '/compare/sessions') return null;
-  if (collapsed) return <Link to="/compare/sessions" className="nav-link" aria-label="Comparison tray" title="Comparison tray">
-    <ArrowLeftRight size={16} aria-hidden="true" />
-  </Link>;
   const full = trayFull(tray);
-  return (
-    <section className="app-tray" aria-labelledby="tray-title">
+  return <>
+    <Link to="/compare/sessions" className="nav-link app-tray-compact" aria-label="Comparison tray" aria-describedby="tray-session-count" title="Comparison tray">
+      <ArrowLeftRight size={16} aria-hidden="true" />
+      <span id="tray-session-count" className="sr-only">{full ? 'Two sessions selected' : 'One session selected'}</span>
+      {!collapsed ? <span aria-hidden="true">{full ? '2' : '1'}/2</span> : null}
+    </Link>
+    {!collapsed ? <section className="app-tray" aria-labelledby="tray-title">
       <h2 id="tray-title" className="meta font-medium flex items-center gap-2"><ArrowLeftRight size={16} aria-hidden="true" />Comparison</h2>
       <ul className="list-none p-0 flex flex-col gap-2">
         {(['a', 'b'] as const).map(side => {
@@ -121,8 +124,8 @@ function ComparisonTray({ collapsed }: { collapsed: boolean }) {
           : <Link className="btn flex-1" to="/sessions">Find a session</Link>}
         {full ? <Button size="icon" className="tray-swap" aria-label="Swap sides" onClick={swapTray}><ArrowLeftRight size={16} aria-hidden="true" /></Button> : null}
       </div>
-    </section>
-  );
+    </section> : null}
+  </>;
 }
 
 function AppToolbar({ setCrumbSlot, sidebarCollapsed, onSidebarToggle, actions }: {
@@ -155,7 +158,7 @@ function ThemeSelect() {
   const [choice, setChoice] = useState<ThemeChoice>(storedTheme);
   return (
     <label className="meta inline-flex items-center gap-2">
-      Theme
+      <span className="max-[600px]:sr-only">Theme</span>
       <select className="input w-auto" value={choice}
         onChange={event => { const value = event.target.value as ThemeChoice; setChoice(value); setTheme(value); }}>
         <option value="system">System</option>

@@ -53,7 +53,10 @@ for (const theme of ['light', 'dark']) {
       await agents.focus();
       await page.keyboard.press('Space');
       await expect(summary).toContainText('1 of 4 items selected');
-      await expect(summary.getByRole('list')).toHaveText('AGENTS.md');
+      const items = summary.getByRole('listitem');
+      await expect(items).toHaveCount(1);
+      await expect(items.getByText('AGENTS.md', { exact: true })).toBeVisible();
+      await expect(items).toContainText('Replace strict-review’s with baseline’s · +2 −1 lines');
       await capture('copy-selected');
       await page.setViewportSize({ width: 320, height: 900 });
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);

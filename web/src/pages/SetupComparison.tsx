@@ -17,7 +17,7 @@ import { setupChoiceKey, setupChoices, setupInspectHref, setupLabel, setupParams
 import { SetupComparisonCoverage, SetupComparisonInventory } from '@/components/setup-comparison-inventory';
 
 import { SetupComparisonWorkspace, SetupInspectorSides, SetupReadingCoverage, setupSides,
-  type SetupProfiles, type SetupResultGroup, type SetupResultRow } from '@/components/setup-comparison-layout';
+  type SetupProfiles, type SetupResultFocus, type SetupResultGroup, type SetupResultRow } from '@/components/setup-comparison-layout';
 
 const contentFilters = [
   { value: 'all', label: 'All items' }, { value: 'different', label: 'Different' },
@@ -29,11 +29,14 @@ export function SetupComparison() {
   const first = setupSelection(params.get('a') ?? '', params.get('aClient'));
   const second = setupSelection(params.get('b') ?? '', params.get('bClient'));
   const repo = params.get('repo') ?? '';
-  if (!first || !second) return <ChooseProfiles first={first} repo={repo} />;
-  return <ComparisonView key={JSON.stringify([first, second, repo])} first={first} second={second} repo={repo} onChange={(x, y, repository) => setParams(setupParams(x, y, repository))} />;
+  const name = params.get('item'), group = params.get('group');
+  const focus = name && group ? { name, group, scope: params.get('scope') ?? '' } : undefined;
+  if (!first || !second) return <ChooseProfiles first={first} repo={repo} focus={focus} />;
+  return <ComparisonView key={JSON.stringify([first, second, repo, focus])} first={first} second={second} repo={repo} focus={focus}
+    onChange={(x, y, repository) => setParams(setupParams(x, y, repository))} />;
 }
 
-function ChooseProfiles({ first, repo }: { first: SetupSelection | null; repo: string }) {
+function ChooseProfiles({ first, repo, focus }: { first: SetupSelection | null; repo: string; focus?: SetupResultFocus }) {
   const navigate = useNavigate();
   const options = useResource(() => apiGet<SetupOptions>('/api/setups/options'), 'setup-options', { live: true });
   const available = options.data?.choices.filter(choice => choice.available) ?? [];
@@ -48,7 +51,11 @@ function ChooseProfiles({ first, repo }: { first: SetupSelection | null; repo: s
       {options.error ? <LoadError error={options.error} onRetry={options.reload} /> : null}
       {options.loading && !options.data ? <Loading label="Reading setup choices…" rows={1} /> : null}
       {options.data?.warnings.map((warning, index) => <p className="text-ui" key={index}>{warning}</p>)}
-      {options.data ? <ProfilePairForm choices={options.data.choices} initial={[initialA, initialB]} initialRepo={repo} unavailable={Boolean(options.error)} onSubmit={(x, y, repository) => navigate(`/compare/setups?${new URLSearchParams(setupParams(x, y, repository))}`)} submitLabel="Compare setups" /> : null}
+      {focus ? <p className="hint wrap-anywhere">Start with <span className="font-medium">{focus.name}</span></p> : null}
+      {options.data ? <ProfilePairForm choices={options.data.choices} initial={[initialA, initialB]} initialRepo={repo} unavailable={Boolean(options.error)}
+        onSubmit={(x, y, repository) => navigate(`/compare/setups?${new URLSearchParams({
+          ...setupParams(x, y, repository), ...(focus ? { item: focus.name, group: focus.group, scope: focus.scope } : {}),
+        })}`)} submitLabel="Compare setups" /> : null}
       {options.data && available.length < 2 ? <WarningAlert title="You need two readable setups">Choose an existing native setup or <Link to="/profiles?create=1">create a profile</Link>.</WarningAlert> : null}
     </Page>
   );
@@ -87,7 +94,7 @@ function ProfilePairForm({ choices, initial, initialRepo, onSubmit, submitLabel,
   );
 }
 
-function ComparisonView({ first, second, repo, onChange }: { first: SetupSelection; second: SetupSelection; repo: string; onChange: (a: SetupSelection, b: SetupSelection, repo: string) => void }) {
+function ComparisonView({ first, second, repo, focus, onChange }: { first: SetupSelection; second: SetupSelection; repo: string; focus?: SetupResultFocus; onChange: (a: SetupSelection, b: SetupSelection, repo: string) => void }) {
   const info = useInfo();
   const view = useResource(() => apiGet<View>('/api/compare/setups', { ...setupParams(first, second, repo), fresh: '1' }), JSON.stringify([first, second, repo]));
   const options = useResource(() => apiGet<SetupOptions>('/api/setups/options'), 'setup-options', { live: true });
@@ -113,8 +120,8 @@ function ComparisonView({ first, second, repo, onChange }: { first: SetupSelecti
       {data?.copyHref ? <div><Link className="btn" to={data.copyHref}>Preview copying selected settings</Link></div> : null}
       {view.loading && !data ? <Loading label="Reading both setups…" /> : null}
       {data && !data.blocked ? (data.separate
-        ? <SetupComparisonInventory inventories={data.separate} profiles={profiles} onSwap={() => onChange(second, first, repo)} />
-        : <SameClientComparison data={data} profiles={profiles} onSwap={() => onChange(second, first, repo)} />) : null}
+        ? <SetupComparisonInventory inventories={data.separate} profiles={profiles} focus={focus} onSwap={() => onChange(second, first, repo)} />
+        : <SameClientComparison data={data} profiles={profiles} focus={focus} onSwap={() => onChange(second, first, repo)} />) : null}
       <Dialog open={changing} onOpenChange={setChanging}>
         {changing ? (
           <DialogContent title="Change profiles">
@@ -157,7 +164,7 @@ function itemValue(item: SetupItem, side: Side) {
   };
 }
 
-function SameClientComparison({ data, profiles, onSwap }: { data: View; profiles: SetupProfiles; onSwap: () => void }) {
+function SameClientComparison({ data, profiles, onSwap, focus }: { data: View; profiles: SetupProfiles; onSwap: () => void; focus?: SetupResultFocus }) {
   const groups: SetupResultGroup<ContentRow>[] = data.groups.map(group => ({
     id: group.id, label: group.label, rows: group.items.map(item => ({
       id: item.id, name: item.name, scope: item.scope, filter: item.label, item,
@@ -168,7 +175,7 @@ function SameClientComparison({ data, profiles, onSwap }: { data: View; profiles
   const notice = data.counts.different === 0
     ? <>No differences found in the sources read. {data.counts.cannotCompare ? `${data.counts.cannotCompare} could not be compared.` : null}</>
     : null;
-  return <SetupComparisonWorkspace profiles={profiles} groups={groups} filters={contentFilters} onSwap={onSwap} notice={notice}
+  return <SetupComparisonWorkspace profiles={profiles} groups={groups} filters={contentFilters} onSwap={onSwap} notice={notice} focus={focus}
     inspect={row => ({
       summary: <>
         <div className="flex flex-wrap gap-2 items-center">{row.result}<span className="text-ui">{row.item.exactText}</span></div>

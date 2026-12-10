@@ -7,10 +7,27 @@ import { Store, create } from '../src/profiles.js';
 import { registerHome } from '../src/homes.js';
 import { prepareNativeHome } from '../test-support/native-home-fixture.js';
 import { createEngineProvider } from '../src/ui-engine.js';
+import { createResourceScan } from '../src/ui-clients.js';
 import { acquire } from '../src/metadata.js';
 
 const id = number => `00000000-0000-4000-8000-${String(number).padStart(12, '0')}`;
 const record = (type, payload, timestamp = '2026-10-15T08:00:00.000Z') => ({ timestamp, type, payload });
+
+test('Profiles shares a resource scan and attributes each file holder only to the matching card', async () => {
+  const first = '/profiles/first', second = '/profiles/second';
+  let scanned = 0;
+  const scan = createResourceScan([first, second], { async runExecFile() {
+    scanned++;
+    const uid = process.getuid();
+    return { stdout: `p17\ncCodex\nu${uid}\nn${first}/config.toml\nn${second}/state_5.sqlite\np19\ncCLI\nu${uid}\nn${second}/config.toml\n`, stderr: '' };
+  } });
+  const [a, b] = await Promise.all([scan([`${first}/config.toml`]), scan([`${second}/config.toml`, `${second}/state_5.sqlite`])]);
+  assert.equal(scanned, 1);
+  assert.deepEqual(a.pids, [17]);
+  assert.deepEqual(a.clients[0].paths, [`${first}/config.toml`]);
+  assert.deepEqual(b.pids, [17, 19]);
+  assert.deepEqual(b.clients[0].paths, [`${second}/state_5.sqlite`]);
+});
 
 async function seedSession(home, taskId, { title, model, originator = 'codex_cli', turn, source = 'cli' }) {
   const rollout = join(home, 'sessions', '2026', '10', '15', `rollout-${taskId}.jsonl`);
@@ -102,6 +119,42 @@ test('Profiles refresh and edits recover only verified stopped reservations', as
   await provider.unbindProfile({ name: stopped.name, repository: f.root });
   await assert.rejects(lstat(lock), { code: 'ENOENT' });
   assert.deepEqual((await provider.profiles()).profiles.find(p => p.name === stopped.name).repositories, []);
+});
+
+test('quiet Profiles refreshes back off failed Desktop recovery and explicit refresh still retries', async t => {
+  const f = await fixture(t);
+  const [profile] = (await f.store.read()).profiles;
+  await acquire(join(profile.native.root, '.run-lock'), { kind: 'desktop-instance' });
+  const attempts = [];
+  const firstAttempt = Promise.withResolvers();
+  const profileWatchIntervalMs = 100;
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 0 });
+  const provider = createEngineProvider({
+    store: f.store, defaultUserHome: join(f.root, 'no-default-home'), profileWatchIntervalMs,
+    observeClients: async () => ({ cli: { state: 'not-running' }, desktop: { state: 'not-running' } }),
+    desktopSurface: {
+      async list() { return { instances: [] }; },
+      async recover(_name, { onlyIfStopped }) {
+        attempts.push(onlyIfStopped);
+        firstAttempt.resolve();
+        throw new Error('Fixture recovery failure');
+      },
+    },
+  });
+  t.after(() => provider.close());
+  const stop = provider.watchProfileStops();
+  t.mock.timers.tick(profileWatchIntervalMs);
+  await firstAttempt.promise;
+  await stop();
+  assert.equal((await provider.refreshProfiles({ background: true })).profiles.length, 2);
+  assert.deepEqual(attempts, [true]);
+
+  t.mock.timers.tick(profileWatchIntervalMs * 2);
+  await provider.refreshProfiles({ background: true });
+  await provider.refreshProfiles({ background: true });
+  assert.deepEqual(attempts, [true, true]);
+  await provider.refreshProfiles();
+  assert.deepEqual(attempts, [true, true, false]);
 });
 
 test('session and report client classification share originator and native index evidence', async t => {

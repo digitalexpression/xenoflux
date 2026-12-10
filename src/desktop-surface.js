@@ -19,8 +19,9 @@ export function createCodexDesktopSurface(store, { runtime = createDesktopInstan
     list: extra => listDesktopInstances(store, operationOptions(extra)),
     snapshot: () => runtime.snapshot(),
     async inspect() {
-      // Re-observe every time: an installed update must not inherit qualifications.
-      const app = await runtime.inspectApp();
+      // Re-observe the installed bundle every time: an installed update must not
+      // inherit qualifications. Unchanged bundle metadata reuses the last verification.
+      const app = await runtime.inspectApp({ cached: true });
       const context = { client: 'codex', surface: 'desktop', executionLocation: 'local',
         app: { appPath: app.appPath, bundleId: app.bundleId, executable: app.executable,
           version: app.version ?? null, build: app.build ?? null, asarSha256: app.asarSha256 ?? null },

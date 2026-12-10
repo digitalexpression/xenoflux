@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { tmpdir, userInfo } from 'node:os';
 import { Store } from '../src/profiles.js';
 import { createProfileDiscovery, discoverProfiles } from '../src/profile-discovery.js';
+import { createStockDesktopApps } from '../src/stock-desktop-apps.js';
 import { prepareNativeHome } from '../test-support/native-home-fixture.js';
 import { createEngineProvider } from '../src/ui-engine.js';
 
@@ -235,6 +236,35 @@ test('discovery and raw app reads share cached verification and invalidate for a
   assert.equal((await reader.apps()).apps[0].status, 'unavailable');
   await desktopFixture(f);
   assert.equal((await reader.discovery()).clients[0].desktop.kind, 'found');
+});
+
+test('explicit discovery rechecks the signature of a bundle with unchanged display metadata', async t => {
+  const f = await fixture(t);
+  const [app] = f.options.stockLocations;
+  const contents = join(app, 'Contents');
+  const resource = join(contents, 'Resources', 'Data', 'sealed');
+  await mkdir(join(contents, 'MacOS'), { recursive: true });
+  await mkdir(join(contents, 'Resources', 'Data'), { recursive: true });
+  await writeFile(join(contents, 'MacOS', 'Claude'), 'executable', { mode: 0o700 });
+  await writeFile(join(contents, 'Info.plist'), JSON.stringify({ CFBundleIdentifier: 'com.anthropic.claudefordesktop',
+    CFBundleExecutable: 'Claude', CFBundleShortVersionString: '1.0', CFBundleVersion: '1' }));
+  await writeFile(resource, 'original');
+  f.options.stockApps = createStockDesktopApps({
+    appPaths: { claude: app, copilot: join(f.root, 'Missing.app') },
+    listCacheMs: 60_000,
+    async execFile(command, args) {
+      if (command === '/usr/bin/plutil') return { stdout: await readFile(args.at(-1), 'utf8') };
+      assert.equal(command, '/usr/bin/codesign');
+      if (await readFile(resource, 'utf8') !== 'original') throw new Error('Signature invalid');
+      return { stderr: 'Identifier=com.anthropic.claudefordesktop\nTeamIdentifier=Q6L2SF6YDW\nCDHash=fixture' };
+    },
+  });
+  const reader = createProfileDiscovery(f.options);
+  assert.equal((await reader.discovery()).clients[1].desktop.kind, 'found');
+  await writeFile(resource, 'modified');
+  assert.equal((await reader.discovery()).clients[1].desktop.kind, 'found');
+  assert.equal((await reader.discovery({ fresh: true })).clients[1].desktop.kind, 'unavailable');
+  assert.equal((await reader.apps()).apps[0].status, 'unavailable');
 });
 
 test('concurrent readers share a scan and explicit fresh requests during it coalesce one subsequent scan', async t => {

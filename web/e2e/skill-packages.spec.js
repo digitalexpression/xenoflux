@@ -70,7 +70,7 @@ test('all three pairs compare large and binary package files, retain true unknow
   await page.getByRole('complementary').getByRole('link', { name: 'Open package files' }).click();
   await expect(page.locator('p.meta')).toContainText('owner-b@market');
   await expect(page.locator('article').filter({ has: page.getByRole('heading', { name: 'reference.txt', exact: true }) })).toContainText('changed owner-b evidence');
-  await expect(page.getByRole('heading', { name: 'Make one side match?' })).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'Copy the whole skill' })).toHaveCount(0);
   await page.setViewportSize({ width: 640, height: 900 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   expect(await Promise.all(paths.map(path => readFile(path)))).toEqual(before);

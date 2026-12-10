@@ -73,6 +73,37 @@ test('single Codex setup exposes current values and source files and refreshes o
   await expect(readFile(app.nativeProfileLog, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
 });
 
+test('scope columns group sources and hand the selected item and repository to Compare setups', async ({ app, page }) => {
+  const repo = app.setupSources.repository;
+  await writeFile(join(app.defaultUserHome, '.codex', 'config.toml'), 'model_reasoning_effort = "low"\n');
+  await inspect(page, app, 'baseline', 'codex');
+  const model = page.getByRole('button', { name: 'Inspect model_reasoning_effort source', exact: true });
+  await expect(model).toHaveCount(1);
+  await expect(model).toContainText('2 scopes · 2 sources');
+  await expect(model).toContainText('medium');
+  await expect(model).toContainText('low');
+  await expect(model).toContainText('Outside read');
+  await inspect(page, app, 'baseline', 'codex', repo);
+  const inspector = await openSource(page, 'AGENTS.md');
+  const row = page.getByRole('button', { name: 'Inspect AGENTS.md source', exact: true });
+  await expect(row).toHaveCount(1);
+  await expect(row).toHaveAccessibleDescription(/Profile:.*User:.*Repository:.*Present/);
+  await expect(row).toContainText('3 scopes · 3 sources');
+  await expect(row).toContainText(/\d+ missing/);
+  const source = inspector.getByRole('combobox', { name: 'Source', exact: true });
+  const project = source.getByRole('option', { name: `Repository · ${join(repo, 'AGENTS.md')} · present`, exact: true });
+  await source.selectOption(await project.getAttribute('value'));
+  await expect(inspector).toContainText('Effective precedence unknown');
+  await inspector.getByRole('button', { name: 'Source preview', exact: true }).click();
+  await expect(inspector).toContainText('Project Codex inspection instruction.');
+  await inspector.getByRole('link', { name: 'Compare this item…', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: 'Repository scope (optional)' })).toHaveValue(repo);
+  await page.getByRole('combobox', { name: /Second · right side/ }).selectOption({ label: 'strict-review · Codex' });
+  await page.getByRole('button', { name: 'Compare setups', exact: true }).click();
+  await expect(page.getByRole('searchbox', { name: 'Find an item' })).toHaveValue('AGENTS.md');
+  await expect(inspectorPane(page)).toContainText('instruction · Project');
+});
+
 for (const [client, name, instructionName] of [['claude-code', 'Claude source', 'CLAUDE.md'], ['copilot', 'Copilot source', 'copilot-instructions.md']]) {
   test(`${client} source inspection works with no installed bound CLI and shows values, skills and integration state`, async ({ app, page }) => {
     await inspect(page, app, name, client);

@@ -177,6 +177,11 @@ export function Report() {
           </section>)}
         </div>
         <p className="text-body"><strong className="font-semibold">{associationLead(data.association.basis)}</strong> {data.association.text}</p>
+        <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-ui" role="group" aria-label="Verification and coverage">
+          <span className="hint">{data.summaryLine}</span>
+          <Link to={workspaceTo('#assessment')} preventScrollReset>View verification</Link>
+          <Link to={workspaceTo('#report-source')} preventScrollReset>View coverage and limits</Link>
+        </div>
 
         <nav ref={viewsRef} aria-label="Report views" className="session-facets scroll-mt-4">
           <Link className="gap-2" to={workspaceTo(EVIDENCE)} preventScrollReset aria-current={!replayVisible ? 'page' : undefined}>
@@ -191,8 +196,8 @@ export function Report() {
             <EvidenceGroup id="run-facts" name="Run facts" icon={GitCompareArrows} open>
               {data.overview?.length ? <section className="comparison-run-facts flex flex-col p-0" aria-label="Run facts">
                 <PairRows label="Run facts" names={[data.a.profile, data.b.profile]} rows={data.overview} />
-                <p className="hint">{data.summaryLine}{data.overview.some(row => row.name === 'Task and capture time') ? ' · Time includes startup and shutdown' : ''}</p>
-              </section> : <p className="hint">{data.summaryLine}</p>}
+                {data.overview.some(row => row.name === 'Task and capture time') ? <p className="hint">Task and capture time includes startup and shutdown.</p> : null}
+              </section> : null}
               <div className="flex flex-wrap gap-x-4 gap-y-1 text-ui">
                 <Link to={workspaceTo(REPLAY)} preventScrollReset>Open session replay</Link>
                 <Link to={workspaceTo('#time')} preventScrollReset>Compare time and tokens</Link>
@@ -313,7 +318,7 @@ export function Report() {
 
         <div id="report-activity" hidden={!replayVisible}>
           {data.replay?.a || data.replay?.b ? <SessionReplayView ref={replayRef} visible={replayVisible} workspace="stacked"
-            onReturnToReport={returnToEvidence} sides={[
+            onReturnToEvidence={returnToEvidence} sides={[
               { side: 'a', profile: data.a.profile, client: data.a.client, replay: data.replay?.a ?? null },
               { side: 'b', profile: data.b.profile, client: data.b.client, replay: data.replay?.b ?? null },
             ]} /> : <InfoNotice title="Session replay unavailable">This report has no retained replay for either side.</InfoNotice>}

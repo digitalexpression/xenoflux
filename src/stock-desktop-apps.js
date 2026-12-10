@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { bundleStamp, memoizeByStamp } from './bundle-stamp.js';
 
 export const STOCK_DESKTOP_APPS = Object.freeze({
   claude: { name: 'Claude', path: '/Applications/Claude.app', bundleId: 'com.anthropic.claudefordesktop', teamIdentifier: 'Q6L2SF6YDW' },
@@ -13,24 +14,34 @@ export const STOCK_DESKTOP_APPS = Object.freeze({
 const APPS = STOCK_DESKTOP_APPS;
 const hash = value => createHash('sha256').update(value).digest('hex');
 const text = value => typeof value === 'string' && value.length > 0 && value.length <= 1024 && !/[\p{Cc}\p{Cf}]/u.test(value);
+const executableStamp = info => {
+  if (!info.isFile() || !(info.mode & 0o111)) throw new Error('App executable is unavailable');
+  const { dev, ino, size, mode, mtimeMs, ctimeMs } = info;
+  return { dev, ino, size, mode, mtimeMs, ctimeMs };
+};
 
 async function executableIdentity(path) {
   if (await realpath(path) !== path) throw new Error('App executable path is not canonical');
   const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    const before = await handle.stat();
-    if (!before.isFile() || !(before.mode & 0o111)) throw new Error('App executable is unavailable');
+    const before = executableStamp(await handle.stat());
     const digest = createHash('sha256');
-    for await (const chunk of handle.createReadStream({ autoClose: false })) digest.update(chunk);
-    const after = await handle.stat();
-    if (before.dev !== after.dev || before.ino !== after.ino || before.size !== after.size
-      || before.mtimeMs !== after.mtimeMs || before.ctimeMs !== after.ctimeMs) throw new Error('App executable changed while inspecting');
-    return { dev: after.dev, ino: after.ino, size: after.size, mode: after.mode, mtimeMs: after.mtimeMs,
-      ctimeMs: after.ctimeMs, sha256: digest.digest('hex') };
+    const buffer = Buffer.allocUnsafe(1024 * 1024);
+    for (let offset = 0; offset < before.size;) {
+      const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, before.size - offset), offset);
+      if (!bytesRead) throw new Error('App executable changed while inspecting');
+      digest.update(buffer.subarray(0, bytesRead));
+      offset += bytesRead;
+    }
+    if (JSON.stringify(before) !== JSON.stringify(executableStamp(await handle.stat())))
+      throw new Error('App executable changed while inspecting');
+    return { ...before, sha256: digest.digest('hex') };
   } finally { await handle.close(); }
 }
 
-export function createStockDesktopApps({ execFile = promisify(execFileCallback), appPaths = {} } = {}) {
+const execFileDefault = promisify(execFileCallback);
+
+export function createStockDesktopApps({ execFile = execFileDefault, appPaths = {}, listCacheMs = execFile === execFileDefault ? 10 * 60_000 : 0 } = {}) {
   async function inspect(client, binding = false) {
     const app = APPS[client];
     if (!app) throw new Error('Unsupported stock desktop client');
@@ -59,7 +70,9 @@ export function createStockDesktopApps({ execFile = promisify(execFileCallback),
       const signing = Object.fromEntries(['Identifier', 'TeamIdentifier', 'CDHash'].map(key => [key, details.match(new RegExp(`^${key}=(.+)$`, 'm'))?.[1] ?? null]));
       if (signing.Identifier !== app.bundleId || signing.TeamIdentifier !== app.teamIdentifier || !text(signing.CDHash))
         throw new Error('App signing identity is unavailable');
-      if (JSON.stringify(info) !== JSON.stringify(await metadata()) || JSON.stringify(identity) !== JSON.stringify(await executableIdentity(executable)))
+      const { sha256, ...stamp } = identity;
+      if (JSON.stringify(info) !== JSON.stringify(await metadata()) || await realpath(executable) !== executable
+        || JSON.stringify(stamp) !== JSON.stringify(executableStamp(await lstat(executable))))
         throw new Error('App identity changed while inspecting');
       const scope = { client, path, ...info, identity, signing };
       return { client, name: app.name, status: 'available', appKey: hash(JSON.stringify(scope)), path,
@@ -68,9 +81,17 @@ export function createStockDesktopApps({ execFile = promisify(execFileCallback),
         ...(binding ? { executable, executableIdentity: identity } : {}) };
     } catch { return { client, name: app.name, status: 'unavailable' }; }
   }
+  // Listing is a display read; binding and opening below verify the app again.
+  // Only verified apps are kept, so an unavailable result is retried next time.
+  const verified = listCacheMs > 0 ? memoizeByStamp(async client => {
+    const app = await inspect(client);
+    if (app.status !== 'available') throw Object.assign(new Error('Stock app unavailable'), { app });
+    return app;
+  }, { stampOf: client => bundleStamp(appPaths[client] ?? APPS[client].path), maxAgeMs: listCacheMs }) : null;
+  const listed = (client, fresh) => verified ? verified(client, { fresh }).catch(error => error.app ?? { client, name: APPS[client].name, status: 'unavailable' }) : inspect(client);
   return {
     locations: Object.keys(APPS).map(client => appPaths[client] ?? APPS[client].path),
-    async list() { return Promise.all(Object.keys(APPS).map(client => inspect(client))); },
+    async list({ fresh = false } = {}) { return Promise.all(Object.keys(APPS).map(client => listed(client, fresh))); },
     async binding({ client, appKey }) {
       if (!Object.hasOwn(APPS, client) || typeof appKey !== 'string' || !/^[a-f0-9]{64}$/.test(appKey))
         throw new Error('Desktop app identity is required');

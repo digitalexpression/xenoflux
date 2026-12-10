@@ -69,6 +69,14 @@ export interface NativeAppEntry {
 export interface NativeAppsView { apps: NativeAppEntry[] }
 export interface NativeAppOpenResult { status: 'opened' | 'link-opened'; message: string }
 export interface ProfilesView { profiles: ProfileCard[]; copySources?: Record<ProfileClient, string[]>; notes: string[]; simulated: boolean }
+export interface ProfileAccountUpdate {
+  account: NonNullable<ProfileCard['account']> | null;
+  accountFinding: NonNullable<ProfileCard['accountFinding']>;
+  signIn?: ProfileCard['signIn'];
+  accountScope?: ProfileCard['accountScope'];
+  setupVersion?: string;
+  signInAction?: ClientAction | null;
+}
 export interface NativeSigninAttempt {
   id: string;
   client: 'claude-code' | 'copilot';

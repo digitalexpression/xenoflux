@@ -20,8 +20,53 @@ async function createDialog(page, name) {
   await page.getByRole('textbox', { name: 'Name' }).fill(name);
 }
 
+test('a foreground inventory cannot overwrite a completed account check', async ({ page }) => {
+  const checking = Promise.withResolvers(), finishCheck = Promise.withResolvers();
+  const staleRead = Promise.withResolvers(), finishStaleRead = Promise.withResolvers();
+  const account = { accountFinding: { state: 'signed-in', lastChecked: false },
+    account: { label: 'member@example.test', lastChecked: false } };
+  const profile = name => ({ name, client: 'codex', state: 'ready', binding: 'no project', summary: 'Managed profile', folder: '/fixture/' + name,
+    accountCheck: name === 'First', accountFinding: { state: 'saved', lastChecked: false },
+    cli: { state: 'not-running', text: 'not running' }, desktop: { state: 'not-running', text: 'closed' },
+    clientActions: [{ id: 'open-terminal', label: 'Open in Terminal' }], moreMenu: null });
+  let signedIn = false, reads = 0;
+  await page.route('**/api/profiles/refresh', async route => {
+    const first = { ...profile('First'), ...(signedIn ? account : {}) };
+    if (!route.request().postDataJSON().background && ++reads === 2) {
+      staleRead.resolve();
+      await finishStaleRead.promise;
+    }
+    await route.fulfill({ json: { profiles: [first, profile('Second')], notes: [], simulated: false } });
+  });
+  await page.route('**/api/profiles/First/account', async route => {
+    checking.resolve();
+    await finishCheck.promise;
+    signedIn = true;
+    await route.fulfill({ json: { state: 'signed-in', accountUpdate: account } });
+  });
+  await page.route('**/api/profiles/Second/clients', route => route.fulfill({ json: { status: 'success', message: 'Terminal opened' } }));
+  try {
+    await openProfiles(page);
+    await checking.promise;
+    const first = page.getByRole('article', { name: 'First', exact: true });
+    const second = page.getByRole('article', { name: 'Second', exact: true });
+    await second.getByRole('button', { name: 'Open in Terminal for Second', exact: true }).click();
+    await staleRead.promise;
+    finishCheck.resolve();
+    await expect(first.getByText('member@example.test', { exact: true })).toBeVisible();
+    finishStaleRead.resolve();
+    await expect(second.getByText('Terminal opened', { exact: true })).toBeVisible();
+    await expect(first.getByText('member@example.test', { exact: true })).toBeVisible();
+    expect(reads).toBe(3);
+  } finally {
+    finishCheck.resolve();
+    finishStaleRead.resolve();
+  }
+});
+
 test('Profiles checks available CLI accounts on visits and after changes to native findings', async ({ page }) => {
   const checks = [];
+  let foregroundReads = 0;
   const profiles = [
     { name: 'codex-work', client: 'codex', signIn: 'Sign-in saved', accountCheck: true },
     { name: 'claude-work', client: 'claude-code', signIn: 'Sign-in not checked' },
@@ -34,6 +79,7 @@ test('Profiles checks available CLI accounts on visits and after changes to nati
   let claudeDesktop = 'available';
   await page.route('**/api/profiles/refresh', route => {
     expect(route.request().method()).toBe('POST');
+    if (!route.request().postDataJSON().background) foregroundReads++;
     if (claudeDesktop === 'stopped') claudeDesktop = 'available';
     return route.fulfill({ json: {
       profiles: profiles.map(profile => {
@@ -47,6 +93,7 @@ test('Profiles checks available CLI accounts on visits and after changes to nati
           clientActions: claudeRunning ? [] : [
             { id: 'open-terminal', label: 'Open in Terminal' },
             ...(claude ? [{ id: 'open-desktop', label: 'Open Claude Desktop' }] : []),
+            ...(profile.signInAction ? [profile.signInAction] : []),
           ],
         };
       }), notes: [], simulated: false,
@@ -58,14 +105,21 @@ test('Profiles checks available CLI accounts on visits and after changes to nati
     checks.push([name, client]);
     if (checks.length === 1) {
       const card = page.getByRole('article', { name, exact: true });
-      await expect(card.getByRole('status')).toHaveText('Auto-checks on');
+      await expect(card.getByRole('group', { name: 'CLI', exact: true }).getByRole('status')).toHaveText('Checking sign-in…');
+      await expect(page.getByText('Available CLI accounts are checked automatically.', { exact: true })).toHaveCount(1);
     }
     const profile = profiles.find(profile => profile.name === name && profile.client === client);
     if (client !== 'codex') profile.signIn = result;
-    delete profile.accountFinding;
+    const state = result === 'Signed in' ? 'signed-in' : 'signed-out';
+    profile.accountFinding = { state, lastChecked: false };
     const label = profile.isDefault ? `stock-${client}` : { codex: 'codex@example.test', 'claude-code': 'claude@example.test', copilot: 'copilot-work' }[client];
     profile.account = result === 'Signed in' ? { label, lastChecked: false } : undefined;
-    return route.fulfill({ json: {} });
+    const signInAction = client === 'codex' ? undefined : (!profile.isDefault && state === 'signed-out'
+      ? { id: 'signin', label: client === 'copilot' ? 'Sign in with GitHub' : 'Sign in' } : null);
+    profile.signInAction = signInAction;
+    return route.fulfill({ json: { state, accountUpdate: {
+      account: profile.account ?? null, accountFinding: profile.accountFinding, signIn: profile.signIn, signInAction,
+    } } });
   });
 
   const claude = page.getByRole('article', { name: 'claude-work' });
@@ -78,6 +132,7 @@ test('Profiles checks available CLI accounts on visits and after changes to nati
   await expect(copilot.getByRole('group', { name: 'CLI', exact: true }).getByText('copilot-work', { exact: true })).toBeVisible();
   await expect(page.getByRole('article', { name: 'Default', exact: true }).getByText('stock-claude-code', { exact: true })).toBeVisible();
   await expect(page.getByRole('article', { name: 'Default', exact: true }).getByText('stock-copilot', { exact: true })).toBeVisible();
+  expect(foregroundReads).toBe(1);
   await expect(page.getByRole('button', { name: /^Check sign-in for / })).toHaveCount(0);
   const desktopSignInHint = /Quit all other Claude Desktop instances before signing in to this profile.*open regular Claude Desktop first, then reopen this profile/;
   const claudeDesktopAction = claude.getByRole('button', { name: 'Open Claude Desktop for claude-work' });
@@ -104,7 +159,7 @@ test('Profiles checks available CLI accounts on visits and after changes to nati
   claudeDesktop = 'running';
   const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/profiles/refresh');
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-  await refreshed;
+  expect((await refreshed).request().postDataJSON()).toEqual({ background: true });
   await expect(claude.getByRole('group', { name: 'Desktop', exact: true }).getByText('Open', { exact: true })).toBeVisible();
   inspector = await inspect(page, 'claude-work');
   await expect(inspector.getByText('Desktop is open for this profile.')).toBeVisible();
@@ -137,12 +192,14 @@ test('Profiles checks available CLI accounts on visits and after changes to nati
   claudeDesktop = 'available';
   result = 'Signed out';
   await page.reload();
-  await expect(claude.getByText('Signed out', { exact: true })).toBeVisible();
-  await expect(copilot.getByText('Signed out', { exact: true })).toBeVisible();
-  await expect(page.getByRole('article', { name: 'Default', exact: true }).getByText('Signed out', { exact: true })).toHaveCount(2);
+  await expect(claude.getByText('Sign in required', { exact: true })).toBeVisible();
+  await expect(copilot.getByText('Sign in required', { exact: true })).toBeVisible();
+  await expect(page.getByRole('article', { name: 'Default', exact: true }).getByText('Sign in required', { exact: true })).toHaveCount(2);
+  await expect(copilot.getByRole('button', { name: 'Sign in with GitHub for copilot-work' })).toBeVisible();
   await expect(page.getByText('codex@example.test', { exact: false })).toHaveCount(0);
   await expect(claude.getByText('claude@example.test', { exact: false })).toHaveCount(0);
   expect(checks).toEqual([...available, expired, invalidated, ...available]);
+  expect(foregroundReads).toBe(2);
 });
 
 async function chooseSourceAndPreview(page, name, source = 'baseline') {
@@ -258,10 +315,14 @@ test('project bindings can be added and removed from Profiles', async ({ app, pa
 test('create from selected instructions only and verify files and credentials boundary', async ({ app, page }) => {
   await openProfiles(page);
   await chooseSourceAndPreview(page, 'browser-parts');
+  await expect(page.getByRole('button', { name: 'Create browser-parts without copying' })).toBeEnabled();
   const agents = page.locator('label.row-select').filter({ hasText: 'AGENTS.md' });
   await expect(agents).toHaveCount(1);
   await agents.getByRole('checkbox').check();
-  await page.getByRole('button', { name: 'Create browser-parts with 1 item' }).click();
+  const confirmation = page.getByRole('region', { name: 'Selected changes' });
+  await expect(confirmation.getByRole('listitem')).toContainText('AGENTS.md');
+  await expect(confirmation.getByRole('listitem')).toContainText('Add 1 file');
+  await confirmation.getByRole('button', { name: 'Create browser-parts with 1 item' }).click();
   await expect(page.getByRole('heading', { name: 'browser-parts created', exact: true })).toBeVisible();
 
   const profile = (await app.store.read()).profiles.find(item => item.name === 'browser-parts');

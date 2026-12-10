@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { basename } from 'node:path';
 import { assertNoConcurrentDesktops } from './desktop-instance-guard.js';
+import { bundleStamp, memoizeByStamp } from './bundle-stamp.js';
 
 const execFileDefault = promisify(nodeExecFile);
 export const DESKTOP_APP = Object.freeze({
@@ -159,6 +160,11 @@ export async function inspectDesktopApp({
   if (matches.length !== 1) throw error('APP_AMBIGUOUS');
   return matches[0];
 }
+
+const installedDesktopApp = memoizeByStamp(() => inspectDesktopApp(),
+  { stampOf: async () => (await Promise.all(DEFAULT_APP_PATHS.map(bundleStamp))).join('\n') });
+/** Display reads only: the installed Codex app, re-verified when its bundle metadata changes. */
+export const inspectInstalledDesktopApp = options => installedDesktopApp('default', options);
 
 /**
  * Create the client-maintenance runtime. All process and

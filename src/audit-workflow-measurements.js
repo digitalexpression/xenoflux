@@ -5,6 +5,12 @@ import { replaySpanTimestamps } from './audit-session-replay.js';
 
 const blank = () => ({ input: null, cachedInput: null, output: null, reasoning: null, total: null });
 const safe = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+const clientNames = new Map([['codex', 'Codex'], ['claude-code', 'Claude Code'], ['copilot', 'GitHub Copilot']]);
+const sourceClients = new Map([
+  ['native-app-server-v2', 'codex'], ['native-rollout', 'codex'],
+  ['claude-agent-sdk', 'claude-code'], ['claude-code-sdk-file-import', 'claude-code'],
+  ['copilot-sdk-stdio', 'copilot'], ['copilot-sdk-persisted-import', 'copilot'],
+]);
 
 function counters(values) {
   const result = { input: safe(values?.inputTokens), cachedInput: safe(values?.cachedInputTokens),
@@ -66,13 +72,16 @@ export function presentWorkflowMeasurements(run) {
     || sessions.some(session => !agents.some(agent => agent.id === session.id && agent.parentId === session.parentId)
       || (session.limits ?? []).some(limit => /^child-(discovery|count|depth)/.test(limit.kind)));
   const version = run?.source?.version ?? run?.source?.clientVersion;
+  const client = clientNames.get(run?.clientIdentity?.client ?? run?.nativeReference?.client ?? run?.profile?.client
+    ?? sourceClients.get(run?.source?.kind));
+  const accountingTarget = client ? ` for ${client}${version ? ` ${version}` : ''}` : '';
   const reason = usage?.reason;
   const unverified = reason === 'accounting-contract-unverified' || reason === 'source-version-unsupported' || !usage;
   const usageStatus = validated ? discoveryPartial ? 'partial' : 'validated' : unverified ? 'unvalidated' : 'unavailable';
   const usageNote = validated
     ? `Validated from independently owned session usage, counted once per captured session. Includes the main session and captured descendants; not billed cost.${discoveryPartial ? ' This captured total is not a validated whole-workflow total: additional native sessions cannot be ruled out.' : ''}`
     : unverified
-      ? `Workflow token accounting${version ? ` for Codex ${version}` : ''} has not been validated. Parent and child source counters are not added until their ownership and starting baselines are proven.`
+      ? `Workflow token accounting${accountingTarget} has not been validated. Parent and child source counters are not added until their ownership and starting baselines are proven.`
       : `A complete workflow token total cannot be established from the retained evidence (${reason ?? 'agent coverage incomplete'}). Missing usage is not zero.`;
   return { ...workflowSpan(run), counters: values, usageStatus, usageNote,
     coverageNote: `${agents.length} captured sessions; ${measured} with reported token totals.${discoveryPartial ? ' Replay discovery is incomplete or unavailable; the replay alone does not prove that every child was found.' : ''}`,

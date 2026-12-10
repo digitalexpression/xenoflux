@@ -140,7 +140,8 @@ async function supportedCodexCommandImages(executable) {
  * must be a fresh private directory owned by this process; it is never reused.
  * Returns the wrapped invocation and private policy metadata.
  */
-export async function prepareAuditStartup({ profile, directory, executable = profile?.executable, args = [], nativeConfig, commandSandbox = false }) {
+export async function prepareAuditStartup({ profile, directory, executable = profile?.executable, args = [], nativeConfig,
+  commandSandbox = false, readOnlyRoot }) {
   if (process.platform !== 'darwin') throw new Error('Audit startup write protection requires macOS sandbox-exec');
   // Direct CLI callers use one explicit shape: no resume/review subcommand,
   // config overlays or sandbox-bypass flags can replace the inner task policy.
@@ -153,6 +154,7 @@ export async function prepareAuditStartup({ profile, directory, executable = pro
     || (profile.userHome !== undefined && (typeof profile.userHome !== 'string' || !isAbsolute(profile.userHome)))
     || !Array.isArray(args) || args.some(arg => typeof arg !== 'string' || arg.includes('\0'))
     || typeof commandSandbox !== 'boolean'
+    || (readOnlyRoot !== undefined && (typeof readOnlyRoot !== 'string' || !isAbsolute(readOnlyRoot) || /[\x00-\x1f\x7f]/.test(readOnlyRoot)))
     || commandSandbox && (args[0] === 'exec' ? !directExec : args.at(-1) !== 'app-server'))
     throw new Error('Invalid audit startup protection options');
   let validatedNativeConfig;
@@ -176,6 +178,11 @@ export async function prepareAuditStartup({ profile, directory, executable = pro
     const protectedPaths = new Set([...profileProtected, ...userProtected].flatMap(lexical => {
       return [lexical, canonicalFuturePath(lexical)];
     }));
+    if (readOnlyRoot !== undefined) {
+      if (await realpath(readOnlyRoot) !== readOnlyRoot || !(await lstat(readOnlyRoot)).isDirectory())
+        throw new Error('Protected Codex root must be canonical');
+      protectedPaths.add(readOnlyRoot);
+    }
     // A saved skill may be a link into a separately owned installed package.
     // Protect that target in place too, without copying or reading its bytes.
     let entries = 0;
@@ -237,7 +244,8 @@ export async function prepareAuditStartup({ profile, directory, executable = pro
         if (parent === dirname(parent)) break;
       }
     }
-    const policy = ['(version 1)', '(allow default)', ...[...protectedPaths].map(path => `(deny file-write* (subpath ${quote(path)}))`), rootFiles,
+    const policy = ['(version 1)', '(allow default)', ...[...protectedPaths].map(path => `(deny file-write* (subpath ${quote(path)}))`),
+      ...(readOnlyRoot === undefined ? [rootFiles] : []),
       ...[...ancestors].map(path => `(deny file-write-unlink (literal ${quote(path)}))`),
       ...transition].join('\n') + '\n';
     const policyPath = join(policyDirectory, 'startup.sb');

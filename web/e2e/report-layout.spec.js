@@ -55,7 +55,7 @@ test('crowded stops stay separately reachable and absent replay keeps unavailabl
 });
 
 for (const [theme, width] of [['light', 1280], ['dark', 1440]]) {
-  test(`Run facts lead the report and activity keeps source links in ${theme}`, async ({ browser }, testInfo) => {
+  test(`verification leads the report and replay keeps source links in ${theme}`, async ({ browser }, testInfo) => {
     const provider = createDemoProvider();
     const server = await startUiServer({ provider, staticRoot: resolve('dist/ui') });
     const page = await browser.newPage({ viewport: { width, height: 900 } });
@@ -69,6 +69,8 @@ for (const [theme, width] of [['light', 1280], ['dark', 1440]]) {
       await page.goto(server.launchUrl);
       await page.goto(`${server.origin}/reports/demo-run`);
       await page.getByRole('combobox', { name: 'Theme' }).selectOption(theme);
+      const verification = page.getByRole('group', { name: 'Verification and coverage' });
+      await expect(verification).toContainText(original.summaryLine);
       const facts = page.getByRole('table', { name: 'Run facts comparison' });
       await expect(facts.getByRole('row', { name: /Tool calls/ })).toContainText('1 retained');
       const counts = page.getByRole('group', { name: 'Recorded finding counts' });
@@ -82,7 +84,7 @@ for (const [theme, width] of [['light', 1280], ['dark', 1440]]) {
       expect(factsBox.y + factsBox.height).toBeLessThanOrEqual(900);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await page.screenshot({ path: testInfo.outputPath(`report-${theme}-${width}.png`), animations: 'disabled' });
-      await page.locator('summary').filter({ hasText: 'Conditions and coverage' }).click();
+      await verification.getByRole('link', { name: 'View coverage and limits' }).click();
       await expect(page.getByRole('table', { name: 'Recorded conditions comparison' }).getByRole('columnheader', { name: 'Recorded result' })).toBeVisible();
       await page.screenshot({ path: testInfo.outputPath(`report-conditions-${theme}-${width}.png`), animations: 'disabled' });
       await page.getByRole('navigation', { name: 'Report views' }).getByRole('link', { name: 'Session replay' }).click();
@@ -104,6 +106,10 @@ for (const [theme, width] of [['light', 1280], ['dark', 1440]]) {
       await page.keyboard.press('Escape');
       await expect(inspector).toHaveCount(0);
       await expect(page.getByRole('navigation', { name: 'Report views' }).getByRole('link', { name: 'Session replay' })).toHaveAttribute('aria-current', 'page');
+      await page.setViewportSize({ width: 390, height: 844 });
+      await expect(leftLane).toBeVisible();
+      await expect(rightLane).toBeVisible();
+      expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     } finally { await page.close(); await server.close(); }
   });
 }

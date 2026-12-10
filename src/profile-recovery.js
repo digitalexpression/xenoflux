@@ -8,7 +8,8 @@ import { createDesktopRuntime } from './desktop-runtime.js';
 import { createDesktopInstanceRuntime } from './desktop-instance-runtime.js';
 import { observeCodexDesktopPeer, withProfileOperation } from './desktop-instances.js';
 import { codexResourcePaths, observeManagedCli, observeCodexCli } from './native-participants.js';
-import { isNativeCliParticipant, managedDesktopKind, profileOwners, releaseProfileParticipant } from './profile-reservations.js';
+import { isCodexAccountCheckParticipant, isNativeCliParticipant, managedDesktopKind, profileOwners,
+  releaseProfileParticipant } from './profile-reservations.js';
 import { acquire, exists, globalLock, privateDirectory, readJSON, release } from './metadata.js';
 import { find, strictDescendant } from './profiles.js';
 import { createManagedDesktop } from './managed-desktop.js';
@@ -52,7 +53,8 @@ async function candidate(store, name, { isAlive, observeProcess, instanceRuntime
   const saved = await readJSON(join(lock, 'owner.json'));
   const owners = profileOwners(saved);
   const cli = owners.find(owner => isNativeCliParticipant(owner, codex ? 'codex' : profile.client));
-  const owner = cli || saved;
+  const sharedAccount = codex && owners.length > 1 && owners.find(isCodexAccountCheckParticipant);
+  const owner = cli || sharedAccount || saved;
   if (!owner || owner.host !== hostname() || !Number.isSafeInteger(owner.pid) || owner.pid <= 0 || !uuid.test(owner.runId ?? ''))
     throw new Error('Native run lock owner is invalid or foreign; preserving it');
   if (isAlive(owner.pid)) throw new Error('Native run owner may still be live; preserving its lock');
@@ -74,12 +76,12 @@ async function candidate(store, name, { isAlive, observeProcess, instanceRuntime
     if (owner.storePath !== store.directory || owner.profileId !== profile.id
       || !equal(Object.keys(owner).sort(), binding ? ['binding', ...accountOwnerFields] : accountOwnerFields))
       throw new Error('Account check owner does not match this profile; preserving its reservation');
+    rootIdentity = await Promise.all([native.root, environment.home].map(async path => {
+      const { dev, ino } = await lstat(path);
+      return [dev, ino];
+    }));
     if (binding) {
-      const roots = await Promise.all([native.root, environment.home].map(async path => {
-        const { dev, ino } = await lstat(path);
-        return [dev, ino];
-      }));
-      if (binding.root !== native.root || binding.home !== environment.home || !equal(binding.roots, roots)
+      if (binding.root !== native.root || binding.home !== environment.home || !equal(binding.roots, rootIdentity)
         || binding.environmentId !== (environment.id ?? null) || !absolute(binding.executable) || !absolute(binding.cwd)
         || !/^xfx-codex-account-[A-Za-z0-9]+$/.test(basename(binding.cwd)))
         throw new Error('Account check binding changed; preserving its reservation');
@@ -131,7 +133,8 @@ async function candidate(store, name, { isAlive, observeProcess, instanceRuntime
     }
   } else throw new Error('Native run lock owner kind or root is invalid; preserving it');
 
-  return { profile, native, environment, lock, owner, kind, signInMarker };
+  const accountDesktop = sharedAccount ? owners.find(participant => participant.kind === 'desktop-instance') : undefined;
+  return { profile, native, environment, lock, owner, kind, signInMarker, rootIdentity, accountDesktop };
 }
 
 /** Preview a stale native-home lock, or recover it only with explicit apply. */
@@ -165,7 +168,9 @@ export async function recoverProfileRun(store, name, {
     marker: preview.kind === 'native-home-login' && preview.signInMarker.phase === 'login-running'
       ? 'login-running -> login-cancelled' : 'unchanged' };
   if (!apply) return result;
-  if (!runtime || typeof runtime.assertExternal !== 'function' || typeof runtime.assertIdle !== 'function')
+  const accountCheck = preview.kind === 'native-account-status';
+  if (typeof runtime?.assertExternal !== 'function' ||
+      typeof (accountCheck ? instanceRuntime?.assertResourcesIdle : runtime.assertIdle) !== 'function')
     throw new Error('Profile recovery requires external-terminal and writer-quiescence checks');
   await runtime.assertExternal();
 
@@ -173,8 +178,10 @@ export async function recoverProfileRun(store, name, {
     const current = isDefault ? preview.profile : find(data, preview.profile.id);
     if (!equal(current.native, preview.profile.native)) throw new Error('Profile native-home binding changed; preserving the run lock');
     const fresh = await candidate(store, isDefault ? 'Default' : current.id, checks);
-    if (!equal(fresh.owner, preview.owner) || fresh.kind !== preview.kind)
+    if (!equal(fresh.owner, preview.owner) || fresh.kind !== preview.kind || !equal(fresh.accountDesktop, preview.accountDesktop))
       throw new Error('Native run lock owner changed; preserving it');
+    if (accountCheck && !equal(fresh.rootIdentity, preview.rootIdentity))
+      throw new Error('Account check roots changed; preserving its reservation');
     if (fresh.plan) {
       if (!equal(fresh.desktopPeer, preview.desktopPeer)) throw new Error('Desktop peer changed; preserving the CLI reservation');
       if (managedDesktopKind(current.client)) {
@@ -193,14 +200,32 @@ export async function recoverProfileRun(store, name, {
       return { ...result, status: 'recovered', applyChecks: 'passed' };
     }
     const home = fresh.environment.home;
-    await runtime.assertIdle({ cliExecutables: [...new Set([fresh.native.executable, fresh.environment.executable].filter(Boolean))], resourcePaths: [
-      fresh.native.root, home, fresh.environment.cwd, fresh.environment.desktopData,
-      ...(!current.client || current.client === 'codex' ? [join(home, 'config.toml'), join(home, 'auth.json'), join(home, 'state_5.sqlite'),
-        join(home, 'state_5.sqlite-wal'), join(home, 'state_5.sqlite-shm')] : [join(home, 'settings.json')]),
-    ].filter(Boolean) });
-    if (fresh.kind === 'native-account-status' || current.client && current.client !== 'codex') {
+    if (accountCheck) {
+      const { id, desktopData, cwd } = fresh.environment;
+      const resources = id ? codexResourcePaths({ home, desktopData, environmentId: id }) : [home];
+      if (fresh.accountDesktop) {
+        const plan = { profileId: current.id, nativeRoot: fresh.native.root, home, desktopData, environmentId: id };
+        const { processes: allowedProcesses } = await observeCodexDesktopPeer(store, plan, fresh.accountDesktop, instanceRuntime,
+          { allowAncestor: true, recovering: true });
+        await instanceRuntime.assertResourcesIdle([cwd]);
+        await instanceRuntime.assertResourcesIdle([fresh.native.root, ...resources], { allowedProcesses, profileHome: home });
+      } else await instanceRuntime.assertResourcesIdle([fresh.native.root, cwd, ...resources].filter(Boolean));
+    } else {
+      await runtime.assertIdle({ cliExecutables: [...new Set([fresh.native.executable, fresh.environment.executable].filter(Boolean))], resourcePaths: [
+        fresh.native.root, home, fresh.environment.cwd, fresh.environment.desktopData,
+        ...(!current.client || current.client === 'codex' ? [join(home, 'config.toml'), join(home, 'auth.json'), join(home, 'state_5.sqlite'),
+          join(home, 'state_5.sqlite-wal'), join(home, 'state_5.sqlite-shm')] : [join(home, 'settings.json')]),
+      ].filter(Boolean) });
+    }
+    if (accountCheck || current.client && current.client !== 'codex') {
       const checked = await candidate(store, isDefault ? 'Default' : current.id, checks);
-      if (!equal(checked.owner, fresh.owner) || !equal(checked.environment, fresh.environment)) throw new Error('Native run changed; preserving its lock');
+      if (!equal(checked.owner, fresh.owner) || !equal(checked.environment, fresh.environment)
+        || !equal(checked.accountDesktop, fresh.accountDesktop)
+        || !equal(checked.rootIdentity, fresh.rootIdentity)) throw new Error('Native run changed; preserving its lock');
+    }
+    if (fresh.accountDesktop) {
+      await releaseProfileParticipant(fresh.native.root, fresh.owner);
+      return { ...result, status: 'recovered', applyChecks: 'passed' };
     }
     const ownerBeforeMutation = await readJSON(join(fresh.lock, 'owner.json'));
     if (!equal(ownerBeforeMutation, fresh.owner) || isAliveProcess(fresh.owner.pid))

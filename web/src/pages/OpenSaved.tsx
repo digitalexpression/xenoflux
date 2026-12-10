@@ -13,6 +13,7 @@ const MAX_BYTES = 60 * 1024 * 1024;
 const MAX_TRANSCRIPT_BYTES = 8 * 1024 * 1024;
 const COPILOT_SESSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const TRANSCRIPT_NAME = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.jsonl$/i;
+type ImportProblem = { message: string; field?: string };
 
 export function OpenSaved() {
   const recent = useResource(() => apiGet<SavedReportsView>('/api/reports/recent'), 'recent');
@@ -21,10 +22,10 @@ export function OpenSaved() {
   const [busy, setBusy] = useState(false);
   const [importing, setImporting] = useState(false);
   const [transcripts, setTranscripts] = useState<[File | null, File | null]>([null, null]);
-  const [importProblem, setImportProblem] = useState<string | null>(null);
+  const [importProblem, setImportProblem] = useState<ImportProblem | null>(null);
   const [copilotIds, setCopilotIds] = useState<[string, string]>(['', '']);
   const [copilotImporting, setCopilotImporting] = useState(false);
-  const [copilotProblem, setCopilotProblem] = useState<string | null>(null);
+  const [copilotProblem, setCopilotProblem] = useState<ImportProblem | null>(null);
   const copilotLeftId = useId(), copilotRightId = useId(), copilotHintId = useId();
   const pending = useRef(false);
   const leftId = useId(), rightId = useId(), importHintId = useId();
@@ -63,6 +64,7 @@ export function OpenSaved() {
     if (pending.current) return;
     pending.current = true;
     setBusy(true); setImporting(true); setCopilotProblem(null); setImportProblem(null); setProblem(null); setSummary(null);
+    let field: string | undefined = leftId;
     try {
       const read = async (file: File | null, side: string) => {
         if (!file) throw new Error(`Choose the ${side} Claude transcript.`);
@@ -74,9 +76,12 @@ export function OpenSaved() {
         catch { throw new Error('The selected transcript must contain valid UTF-8 text.'); }
         return { fileName: file.name, text };
       };
-      const [left, right] = await Promise.all([read(transcripts[0], 'first'), read(transcripts[1], 'second')]);
+      const left = await read(transcripts[0], 'first');
+      field = rightId;
+      const right = await read(transcripts[1], 'second');
+      field = undefined;
       setSummary(await apiPost<SavedSummary>('/api/reports/import/claude-code', { left, right }));
-    } catch (error) { setImportProblem((error as Error).message); }
+    } catch (error) { setImportProblem({ message: (error as Error).message, field }); }
     finally { pending.current = false; setBusy(false); setImporting(false); }
   }
 
@@ -85,21 +90,23 @@ export function OpenSaved() {
     pending.current = true;
     setBusy(true); setCopilotImporting(true); setCopilotProblem(null); setImportProblem(null); setProblem(null); setSummary(null);
     try {
-      if (!copilotIds.every(id => COPILOT_SESSION_ID.test(id))) {
-        setCopilotProblem('Enter two existing Copilot session UUIDs (8-4-4-4-12 hexadecimal characters).');
+      const invalidId = copilotIds.findIndex(id => !COPILOT_SESSION_ID.test(id));
+      if (invalidId !== -1) {
+        setCopilotProblem({ field: invalidId === 0 ? copilotLeftId : copilotRightId,
+          message: 'Enter a Copilot session UUID (8-4-4-4-12 hexadecimal characters).' });
         return;
       }
       setSummary(await apiPost<SavedSummary>('/api/reports/import/copilot', {
         left: { sessionId: copilotIds[0] }, right: { sessionId: copilotIds[1] },
       }));
     } catch (error) {
-      setCopilotProblem(error instanceof ApiError ? error.message : 'The stored conversations could not be read. Check the session IDs and your existing Copilot CLI sign-in, then try again.');
+      setCopilotProblem({ message: error instanceof ApiError ? error.message : 'The stored conversations could not be read. Check the session IDs and your existing Copilot CLI sign-in, then try again.' });
     } finally { pending.current = false; setBusy(false); setCopilotImporting(false); }
   }
 
   return (
     <Page current="open" title="Open saved report">
-      <PageTitle title="Open saved report" subtitle="Opens a report exactly as it was saved, even after the original sessions are gone. Nothing is re-read or rebuilt." />
+      <PageTitle title="Open saved report" subtitle="Reopen frozen evidence from a recent export or report file. Use the vendor imports below to create a comparison from stored sessions." />
       <div className="saved-library">
         <section className="saved-recent flex flex-col gap-3" aria-labelledby="recently-saved">
           <div className="flex flex-wrap justify-between items-center gap-2"><h2 id="recently-saved" className="text-body font-semibold">Recently saved</h2><Button onClick={recent.reload} busy={recent.loading} busyLabel="Refreshing list…">Refresh list</Button></div>
@@ -122,7 +129,7 @@ export function OpenSaved() {
           ) : recent.data ? <p className="hint">Reports you export from this app appear here.</p> : null}
         </section>
         <section className="saved-file panel flex flex-col gap-3" aria-labelledby="choose-file">
-          <h2 id="choose-file" className="text-body font-semibold">From a file</h2>
+          <h2 id="choose-file" className="text-body font-semibold">Open a report file</h2>
           <div>
             <label htmlFor={fileId} className="field-label">Choose the report’s JSON file</label>
             <input ref={input} id={fileId} type="file" accept=".json,.md,application/json" className="input" aria-describedby={hintId} disabled={busy}
@@ -155,42 +162,47 @@ export function OpenSaved() {
           </div>
         </section>
       ) : null}
-      <section className="saved-imports" aria-labelledby="stored-imports"><h2 id="stored-imports" className="text-body font-semibold">Import stored conversations</h2>
+      <section className="saved-imports" aria-labelledby="stored-imports"><h2 id="stored-imports" className="text-body font-semibold">Import conversations to compare</h2>
       <details className="saved-import min-w-0">
         <summary className="text-body font-semibold cursor-pointer">Import Claude Code transcripts</summary>
-        <form className="mt-3 flex min-w-0 flex-col gap-3" onSubmit={event => { event.preventDefault(); void importTranscripts(); }}>
+        <form noValidate className="mt-3 flex min-w-0 flex-col gap-3" onSubmit={event => { event.preventDefault(); void importTranscripts(); }}>
           <p id={importHintId} className="text-ui">Choose two existing Claude Code transcripts named with their session UUID and ending in .jsonl, up to 8 MiB each. Only the selected snapshots are read. No agent or task is started.</p>
           {[leftId, rightId].map((id, index) => <div key={id} className="min-w-0">
             <label htmlFor={id} className="field-label">{index === 0 ? 'First' : 'Second'} Claude transcript</label>
-            <input id={id} type="file" accept=".jsonl" className="input" required disabled={busy} aria-describedby={importHintId}
+            <input id={id} type="file" accept=".jsonl" className="input" required disabled={busy}
+              aria-invalid={importProblem?.field === id || undefined}
+              aria-describedby={importProblem?.field === id ? `${importHintId} ${id}-error` : importHintId}
               onChange={event => {
                 const file = event.target.files?.[0] ?? null;
                 setTranscripts(previous => index === 0 ? [file, previous[1]] : [previous[0], file]);
                 setImportProblem(null); setCopilotProblem(null);
               }} />
+            {importProblem?.field === id ? <p id={`${id}-error`} role="alert" className="text-ui mt-1" style={{ color: 'var(--color-error)' }}>{importProblem.message}</p> : null}
           </div>)}
           <p className="hint">Earlier compacted conversation and tool history may be missing. Account, model, usage and the original app surface remain unknown.</p>
-          <Button type="submit" className="self-start max-w-full" disabled={busy} busy={importing} busyLabel="Reading stored conversations…">Compare stored conversations</Button>
-          {importProblem ? <ErrorPanel title="Couldn’t import these transcripts">{importProblem} Nothing was opened.</ErrorPanel> : null}
+          <Button type="submit" className="self-start max-w-full" disabled={busy} busy={importing} busyLabel="Reading stored conversations…">Import and compare Claude transcripts</Button>
+          {importProblem && !importProblem.field ? <ErrorPanel title="Couldn’t import these transcripts">{importProblem.message} Nothing was opened.</ErrorPanel> : null}
         </form>
       </details>
       <details className="saved-import min-w-0">
         <summary className="text-body font-semibold cursor-pointer">Import Copilot conversations</summary>
-        <form className="mt-3 flex min-w-0 flex-col gap-3" onSubmit={event => { event.preventDefault(); void importCopilot(); }}>
+        <form noValidate className="mt-3 flex min-w-0 flex-col gap-3" onSubmit={event => { event.preventDefault(); void importCopilot(); }}>
           <p id={copilotHintId} className="text-ui">Enter two existing local session UUIDs copied from Copilot CLI or the app. This uses your existing Copilot CLI sign-in and local history. Enter IDs, not links.</p>
           {[copilotLeftId, copilotRightId].map((id, index) => <div key={id} className="min-w-0">
             <label htmlFor={id} className="field-label">{index === 0 ? 'First' : 'Second'} Copilot session ID</label>
             <input id={id} type="text" className="input" required maxLength={36} pattern="[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}" autoCapitalize="none" autoCorrect="off" spellCheck={false}
-              disabled={busy} aria-describedby={copilotHintId} value={copilotIds[index]}
+              disabled={busy} value={copilotIds[index]} aria-invalid={copilotProblem?.field === id || undefined}
+              aria-describedby={copilotProblem?.field === id ? `${copilotHintId} ${id}-error` : copilotHintId}
               onChange={event => {
                 const value = event.target.value;
                 setCopilotIds(previous => index === 0 ? [value, previous[1]] : [previous[0], value]);
                 setCopilotProblem(null);
               }} />
+            {copilotProblem?.field === id ? <p id={`${id}-error`} role="alert" className="text-ui mt-1" style={{ color: 'var(--color-error)' }}>{copilotProblem.message}</p> : null}
           </div>)}
           <p className="hint">Starts the native client only to read stored history; authentication checks may use the network. No new session, prompt or model task is submitted. Missing history and source unknowns remain explicit.</p>
-          <Button type="submit" className="self-start max-w-full" disabled={busy} busy={copilotImporting} busyLabel="Reading Copilot conversations…">Compare Copilot conversations</Button>
-          {copilotProblem ? <ErrorPanel title="Couldn’t import these Copilot conversations">{copilotProblem} Nothing was opened.</ErrorPanel> : null}
+          <Button type="submit" className="self-start max-w-full" disabled={busy} busy={copilotImporting} busyLabel="Reading Copilot conversations…">Import and compare Copilot sessions</Button>
+          {copilotProblem && !copilotProblem.field ? <ErrorPanel title="Couldn’t import these Copilot conversations">{copilotProblem.message} Nothing was opened.</ErrorPanel> : null}
         </form>
       </details>
       </section>

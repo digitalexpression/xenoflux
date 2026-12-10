@@ -44,13 +44,19 @@ test('one integration row retains configuration, cache, shared machine source an
     }
   }
   await page.setViewportSize({ width: 640, height: 900 });
-  await page.getByRole('button', { name: 'View details', exact: true }).click();
+  const viewDetails = page.getByRole('button', { name: 'View details', exact: true });
+  await expect(viewDetails).toHaveAccessibleDescription('code-review@openai-bundled');
+  await viewDetails.click();
   const sheet = page.getByRole('dialog', { name: 'Inspector' });
   await expect(sheet.getByRole('heading', { name: 'code-review@openai-bundled', level: 2 })).toBeVisible();
   await sheet.getByRole('button', { name: 'Inspect source evidence', exact: true }).click();
   await expect(sheet.getByRole('heading', { name: /Cached package/, level: 3 })).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(sheet).toBeHidden();
+  await expect(viewDetails).toBeFocused();
+  await page.getByRole('button', { name: 'Clear filters', exact: true }).click();
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue('');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.getByRole('button', { name: 'Swap the two profiles' }).click();
   await page.getByRole('button', { name: 'All items', exact: true }).click();

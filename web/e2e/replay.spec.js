@@ -444,11 +444,21 @@ test('real-style delegation is searchable, named and reachable from its assignme
     await expect(inspector.getByRole('button', { name: /Open delegated session/ })).toHaveCount(0);
     await inspector.getByRole('button', { name: 'Close', exact: true }).click();
     await expect(leftTree.getByRole('button', { name: /^Delegated agent started ·/ })).toHaveCount(1);
-    const activeStop = page.locator('.replay-event-lane button[tabindex="0"]');
+    const rightMap = page.getByRole('region', { name: 'Right timeline', exact: true });
+    const stops = rightMap.locator('[data-replay-stop]');
+    const activeStop = rightMap.locator('[data-replay-stop][tabindex="0"]');
     await expect(activeStop).toHaveCount(1);
     await activeStop.focus();
-    await page.keyboard.press('ArrowDown');
+    await page.keyboard.press('Home');
+    await expect(stops.first()).toBeFocused();
+    await page.keyboard.press('ArrowRight');
+    await expect(stops.nth(1)).toBeFocused();
+    await expect(inspector).toHaveCount(0);
+    await page.keyboard.press('Enter');
+    await expect(inspector.getByRole('heading', { name: 'Event inspector' })).toBeFocused();
+    await inspector.getByRole('button', { name: 'Show in conversation' }).click();
     await expect(page.locator('[data-replay-event][aria-current="true"]:focus')).toHaveCount(1);
+    await expect(inspector).toHaveCount(0);
     // Dense marker controls remain inside their lanes, including the last timestamp.
     const geometry = await page.locator('.replay-event-lane').evaluateAll(lanes => lanes.every(lane => {
       const bounds = lane.getBoundingClientRect();

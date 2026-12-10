@@ -22,6 +22,26 @@ const copiedMain = { ...ownMain, executable: application.executable };
 const inspected = async () => ({ ...DESKTOP_APP });
 const opts = extra => ({ currentPid: 10, userInfo: () => ({ uid: 501, homedir: '/Users/test' }), inspectApp: inspected, ...extra });
 
+test('boot observation accepts the bounded kernel timestamp and rejects unavailable or implausible values', async () => {
+  const seconds = 1791547200;
+  const now = () => seconds * 1000 + 10000;
+  const result = async output => createDesktopInstanceRuntime(opts({ now, execFile: async (file, args, options) => {
+    assert.equal(file, '/usr/sbin/sysctl');
+    assert.deepEqual(args, ['-n', 'kern.boottime']);
+    assert.ok(options.timeout > 0 && options.maxBuffer > 0);
+    if (output instanceof Error) throw output;
+    return output;
+  } })).readBootTime();
+
+  const stdout = `{ sec = ${seconds}, usec = 123456 } Fri Oct  9 12:00:00 2026\n`;
+  assert.equal(await result({ stdout }), seconds * 1000 + 123.456);
+  assert.equal(await result({ stdout, stderr: 'unexpected result' }), null);
+  assert.equal(await result({ stdout: `{ sec = ${seconds}, usec = 1000000 }\n` }), null);
+  assert.equal(await result({ stdout: `{ sec = ${seconds + 60}, usec = 0 }\n` }), null);
+  assert.equal(await result({ stdout: String(seconds) }), null);
+  assert.equal(await result(new Error('Operation not permitted')), null);
+});
+
 test('request receipt selects the opened main while ignoring simultaneous unrelated mains', async () => {
   let call, reads = 0;
   const child = { ...ownMain, pid: 31, ppid: 30, executable: '/fixture/Codex Helper' };
@@ -36,6 +56,24 @@ test('request receipt selects the opened main while ignoring simultaneous unrela
   assert.deepEqual(call.args, ['--open-app', application.appPath, '--home', '/fixture/home', '--desktop-data', '/fixture/data', '--user-home', '/Users/test', '--temporary', '/fixture/tmp', '--target-executable', application.executable]);
   assert.equal(call.options.timeout, 17000);
   assert.equal(call.options.env.HOME, '/Users/test');
+});
+
+test('dispatch rejects an updated installation until a new launch plan observes it', async () => {
+  const previous = { ...DESKTOP_APP, version: '1.0', build: '1', asarSha256: 'a'.repeat(64) };
+  const updated = { ...previous, version: '2.0', build: '2', asarSha256: 'b'.repeat(64) };
+  let dispatched = false;
+  const runtime = createDesktopInstanceRuntime(opts({
+    inspectApp: async () => updated,
+    processSnapshot: async () => dispatched ? [self, caller, copiedMain] : [self, caller],
+    execFile: async () => {
+      dispatched = true;
+      return { stdout: JSON.stringify({ pid: copiedMain.pid, executable: copiedMain.executable,
+        startSeconds: Number(targetStartSeconds(copiedMain.startedAt)) }), stderr: '' };
+    },
+  }));
+  await assert.rejects(runtime.open({ ...plan, app: previous }, { helperExecutable: helper, application }), { code: 'APP_IDENTITY_CHANGED' });
+  assert.equal(dispatched, false);
+  assert.deepEqual((await runtime.open({ ...plan, app: updated }, { helperExecutable: helper, application })).main, copiedMain);
 });
 
 test('a receipt naming a preexisting main is refused', async () => {
@@ -357,6 +395,14 @@ test('ps snapshot retains UTF-8 executable names, uses explicit UTC, and exclude
   assert.equal(targetStartSeconds('Fri Oct  9 10:00:03 2026 UTC'), String(Date.UTC(2026, 9, 9, 10, 0, 3) / 1000));
 });
 
+test('ps warnings and empty output cannot establish process absence', async () => {
+  const stdout = '10 1 501 Fri Oct  9 10:00:00 2026 S /usr/bin/node\n';
+  for (const result of [{ stdout, stderr: 'ps: incomplete process table' }, { stdout: '', stderr: '' }]) {
+    const rt = createDesktopInstanceRuntime(opts({ execFile: async () => result }));
+    await assert.rejects(rt.snapshot(), { code: 'PROCESS_INSPECTION_FAILED' });
+  }
+});
+
 test('pid reuse and caller-ancestor targets are rejected before invoking helper', async () => {
   let calls = 0;
   const reused = { ...ownMain, startedAt: 'Fri Oct  9 10:02:00 2026' };
@@ -408,6 +454,53 @@ test('resource inspection allows only the exact live review participant identity
 
   const unrelated = makeRuntime({ ...holder, pid: 91 }, 91);
   await assert.rejects(unrelated.assertResourcesIdle([home], { allowedProcesses: [holder] }), { code: 'RESOURCE_BUSY' });
+});
+
+test('one scan verifies a Desktop holder and rejects other writers anywhere in the shared resources', async () => {
+  const home = '/fixture/home', data = '/fixture/desktop-data', ramLog = '/fixture/log.sqlite';
+  const header = pid => `p${pid}\ncCodex\nu501\n`;
+  const handle = path => `f12\ntREG\nn${path}\n`;
+  let output = header(ownMain.pid) + handle(`${home}/state.sqlite`), scans = 0;
+  const runtime = createDesktopInstanceRuntime(opts({
+    processSnapshot: async () => [self, ownMain],
+    lstat: async path => ({ isDirectory: () => path !== ramLog, isSymbolicLink: () => false }),
+    realpath: async path => path,
+    execFile: async (_file, args) => {
+      scans++;
+      assert.deepEqual(args, ['-nP', '-Fpcunt', '-u', '501']);
+      return { stdout: output, stderr: '' };
+    },
+  }));
+  const check = () => runtime.assertResourcesIdle([home, data, ramLog], { allowedProcesses: [ownMain], profileHome: home,
+    requiredHolderPath: data });
+  await assert.rejects(check(), { code: 'CODEX_HOLDER_UNVERIFIED' });
+  output += handle(`${data}/LOCK`);
+  assert.deepEqual(await check(), { idle: true, processes: [ownMain] });
+  output += header(self.pid) + handle(ramLog);
+  await assert.rejects(check(), { code: 'RESOURCE_BUSY' });
+  assert.equal(scans, 3);
+});
+
+test('one inventory shares resource observations without reusing them for a later inventory or action', async () => {
+  const first = '/fixture/first', next = '/fixture/next';
+  let scanned = 0, path = first;
+  const runtime = createDesktopInstanceRuntime(opts({
+    processSnapshot: async () => [self],
+    lstat: async () => ({ isDirectory: () => true, isSymbolicLink: () => false }),
+    realpath: async path => path,
+    execFile: async () => {
+      scanned++;
+      return { stdout: `p${self.pid}\ncCLI\nu501\nf12\ntREG\nn${path}/store.db\n`, stderr: '' };
+    },
+  }));
+  const display = runtime.createDisplayResourceInspector();
+  await assert.rejects(display([first]), { code: 'RESOURCE_BUSY' });
+  path = next;
+  assert.deepEqual(await display([next]), { idle: true, processes: [] });
+  assert.equal(scanned, 1);
+  await assert.rejects(runtime.createDisplayResourceInspector()([next]), { code: 'RESOURCE_BUSY' });
+  await assert.rejects(runtime.assertResourcesIdle([next]), { code: 'RESOURCE_BUSY' });
+  assert.equal(scanned, 3);
 });
 
 test('passive plugin-cache references allow launch but every active database handle still blocks', async () => {

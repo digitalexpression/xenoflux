@@ -51,8 +51,8 @@ function SetupGrid({ children }: { children: ReactNode }) {
   return <div role="table" aria-label="Left and Right setup settings" className="run-paired-grid">
     <div className="run-paired-row run-paired-heading" role="row">
       <span role="columnheader">Field</span>
-      <div role="columnheader" data-side="a"><SideText side="a">Left</SideText> <span className="meta">· Runs first</span></div>
-      <div role="columnheader" data-side="b"><SideText side="b">Right</SideText> <span className="meta">· Runs second</span></div>
+      <div role="columnheader" data-side="a"><SideText side="a">Left</SideText></div>
+      <div role="columnheader" data-side="b"><SideText side="b">Right</SideText></div>
       <span role="columnheader">Change</span>
     </div>
     {children}
@@ -117,7 +117,10 @@ export function RunSetupPair({ setups, selected, profiles, workspace, workspaceE
   };
   return <section className="panel p-0" aria-labelledby="profiles-heading">
     <div className="panel-head run-paired-panel-head">
-      <h2 id="profiles-heading" tabIndex={-1} className="run-paired-title"><Columns2 size={16} aria-hidden="true" /> Two setups</h2>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <h2 id="profiles-heading" tabIndex={-1} className="run-paired-title"><Columns2 size={16} aria-hidden="true" /> Two setups</h2>
+        <p className="meta">Both tasks run in parallel.</p>
+      </div>
       <Button variant="ghost-link" aria-label="Swap the two sides" onClick={onSwap}><ArrowLeftRight size={16} aria-hidden="true" /> Swap sides</Button>
     </div>
     <SetupGrid>
