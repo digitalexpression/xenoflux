@@ -39,7 +39,8 @@ export function useResource<T>(load: (read: ResourceRead) => Promise<T>, key: st
       inFlight = true;
       const loader = latest.current;
       const readRevision = revision.current;
-      const canPublish = () => current && !reloadQueued && (!background || readRevision === revision.current);
+      const superseded = () => readRevision !== revision.current;
+      const canPublish = () => current && !reloadQueued && !superseded();
       let accepted = false;
       try {
         const value = await Promise.resolve().then(() => loader({ background }));
@@ -58,7 +59,7 @@ export function useResource<T>(load: (read: ResourceRead) => Promise<T>, key: st
       } finally {
         inFlight = false;
         if (current) {
-          if (reloadQueued) {
+          if (reloadQueued || !background && superseded()) {
             reloadQueued = false;
             void read(false);
           } else {

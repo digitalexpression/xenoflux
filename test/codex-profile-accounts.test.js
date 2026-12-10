@@ -9,6 +9,7 @@ import { registerHome, resolveHome } from '../src/homes.js';
 import { Store } from '../src/profiles.js';
 import { createEngineProvider } from '../src/ui-engine.js';
 import { createCodexProfileAccounts } from '../src/codex-profile-accounts.js';
+import { withProfileOperation } from '../src/desktop-instances.js';
 import { acquire } from '../src/metadata.js';
 import { readProfileOwners } from '../src/profile-reservations.js';
 
@@ -28,8 +29,11 @@ test('a named Codex account check isolates its runtime while Desktop keeps its r
     await acquire(join(root, '.run-lock'), desktop, true);
     let cwd;
     const processes = [{ pid: 123 }];
+    const lockOptions = { lockPath: join(base, 'operation'), waitMs: 0 };
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    let otherOperation;
     const accounts = createCodexProfileAccounts(store, {
-      defaultUserHome: base, lockOptions: { lockPath: join(base, 'operation') },
+      defaultUserHome: base, lockOptions,
       terminalEnvironment: { PATH: base + ':/usr/bin:/bin' },
       async observeDesktopPeer(_store, plan, owner) {
         assert.equal(plan.home, home);
@@ -49,18 +53,27 @@ test('a named Codex account check isolates its runtime while Desktop keeps its r
         assert.equal(launch.env.CODEX_SQLITE_HOME, join(cwd, 'sqlite'));
         assert.ok(launch.args.includes('sqlite_home=' + JSON.stringify(join(cwd, 'sqlite'))));
         assert.equal(launch.executable, '/usr/bin/sandbox-exec');
+        otherOperation = withProfileOperation(store, randomUUID(), lockOptions, async () => {
+          entered.resolve();
+          await release.promise;
+        });
+        await Promise.race([entered.promise, otherOperation]);
         return { state: 'signed-in' };
       },
     });
     const temporary = process.env.TMPDIR;
     process.env.TMPDIR = join(root, 'tmp');
-    try { assert.deepEqual(await accounts.check('Named'), { state: 'signed-in' }); }
+    try {
+      assert.deepEqual(await accounts.check('Named'), { state: 'signed-in' });
+      assert.deepEqual(await readProfileOwners(root), [desktop]);
+      await assert.rejects(access(cwd), { code: 'ENOENT' });
+    }
     finally {
+      release.resolve();
+      await otherOperation;
       if (temporary === undefined) delete process.env.TMPDIR;
       else process.env.TMPDIR = temporary;
     }
-    assert.deepEqual(await readProfileOwners(root), [desktop]);
-    await assert.rejects(access(cwd), { code: 'ENOENT' });
   });
 
 test('Profiles displays only account labels scoped to the selected Codex home and drops changed observations', async t => {

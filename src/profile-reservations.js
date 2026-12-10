@@ -1,4 +1,5 @@
-// Membership changes run under the profile lifecycle operation guard.
+// Admission and recovery use the profile lifecycle guard. A live Codex account
+// probe can leave its two-member reservation because no peer can change it.
 // The canonical .run-lock also excludes native launch and profile mutation.
 import { createHash } from 'node:crypto';
 import { readdir, realpath } from 'node:fs/promises';

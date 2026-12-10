@@ -188,7 +188,7 @@ function processTimestamp(value) {
   return Number.isFinite(millis) && new Date(millis).toUTCString() === standard ? millis : NaN;
 }
 
-async function recoveryObservation(store, state, runtime, { legacyDeviceChanged = false, bootstrapCaller, bootTime } = {}) {
+async function recoveryObservation(store, state, runtime, { legacyDeviceChanged = false, bootstrapCaller, bootTime, allowAncestor = false } = {}) {
   if (bootTime === undefined) bootTime = state.main && await runtime.readBootTime?.();
   const bootSecond = Math.floor(bootTime / 1000) * 1000;
   const updatedAt = isoTimestamp(state.updatedAt);
@@ -197,7 +197,7 @@ async function recoveryObservation(store, state, runtime, { legacyDeviceChanged 
   if (!Number.isFinite(bootTime) || bootTime <= 0 || !Number.isFinite(updatedAt) || updatedAt >= bootTime
     || !owned.every(row => processTimestamp(row.startedAt) < bootSecond)) {
     if (legacyDeviceChanged) throw bindingChanged();
-    return observation(state, runtime);
+    return observation(state, runtime, { allowAncestor });
   }
   await assertLaunchReceipt(store, state);
   const pids = new Set(owned.map(row => row.pid));
@@ -213,13 +213,14 @@ async function recoveryObservation(store, state, runtime, { legacyDeviceChanged 
   return { status: 'stopped', processes: [] };
 }
 /** Attest an exact Desktop peer under the profile operation guard. */
-export async function observeCodexDesktopPeer(store, plan, owner, runtime, { joining = false, allowAncestor = false } = {}) {
+export async function observeCodexDesktopPeer(store, plan, owner, runtime, { joining = false, allowAncestor = false, recovering = false } = {}) {
   const state = await readState(store, plan.profileId);
   if (!state || !equal(state.owner, owner) || state.plan.home !== plan.home || state.plan.nativeRoot !== plan.nativeRoot
     || state.plan.environmentId !== plan.environmentId || !await ownedReservation(state))
     throw new Error('Desktop peer does not match its saved reservation.');
-  await assertBinding(store, state, runtime);
-  const observed = await observation(state, runtime, { allowAncestor });
+  const binding = await assertBinding(store, state, runtime, { allowLegacyDeviceChange: recovering });
+  const observed = recovering ? await recoveryObservation(store, state, runtime, { ...binding, allowAncestor })
+    : await observation(state, runtime, { allowAncestor });
   if (observed.status === 'stopped' && !joining) return observed;
   if (observed.status !== 'running' || observed.orphaned || !observed.processes.every(rowValid)
     || (joining ? state.phase !== 'running' : !['opening', 'running', 'closing'].includes(state.phase)))

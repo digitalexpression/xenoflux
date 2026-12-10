@@ -228,10 +228,16 @@ function namedPair(f, name = 'A') {
     } }).finally(() => ready.resolve()) };
 }
 
-test('recovering a shared account check preserves the exact running Desktop and requires idle scratch', async t => {
+for (const rebooted of [false, true]) test(rebooted
+  ? 'recovers a shared account check after a reboot that reused the Desktop PID'
+  : 'recovering a shared account check preserves the exact running Desktop and requires idle scratch', async t => {
   const f = await fixture(t);
   const opened = await f.surface.open('A');
   const journal = statePath(f, opened.profileId);
+  if (rebooted) {
+    await priorBoot(f, opened);
+    f.rows.push({ ...row(opened.main.pid, '/fixture/unrelated'), startedAt: 'Sun Oct 11 12:00:00 2026 UTC' });
+  }
   const desktopState = await readFile(journal, 'utf8');
   const { owner: desktop, plan } = JSON.parse(desktopState);
   const { root, home } = f.homes.A;
@@ -244,7 +250,7 @@ test('recovering a shared account check preserves the exact running Desktop and 
       roots: await nativeRootIdentity(root, home) } };
   await withProfileOperation(f.store, opened.profileId, f.options, () => acquireNativeParticipant(root, account, desktop));
   const both = [desktop, account];
-  await assert.rejects(closeDesktopInstance(f.store, 'A', f.options), /Codex account check/);
+  if (!rebooted) await assert.rejects(closeDesktopInstance(f.store, 'A', f.options), /Codex account check/);
   assert.equal(f.calls.some(call => call.operation === 'close'), false);
 
   let busy = true;
@@ -256,7 +262,8 @@ test('recovering a shared account check preserves the exact running Desktop and 
       if (busy) throw new Error('Probe is still using its scratch directory');
     } else {
       assert.ok(paths.includes(home));
-      assert.ok(options.allowedProcesses.some(row => row.pid === opened.main.pid));
+      if (rebooted) assert.deepEqual(options.allowedProcesses, []);
+      else assert.ok(options.allowedProcesses.some(row => row.pid === opened.main.pid));
     }
     return idle(paths, options);
   };
@@ -268,6 +275,12 @@ test('recovering a shared account check preserves the exact running Desktop and 
   assert.equal((await recover()).status, 'recovered');
   assert.deepEqual(JSON.parse(await readFile(ownerPath, 'utf8')), desktopLock);
   assert.equal(await readFile(journal, 'utf8'), desktopState);
+  if (rebooted) {
+    f.runtime.assertResourcesIdle = idle;
+    assert.equal((await f.surface.recover('A')).status, 'recovered');
+    await assert.rejects(access(ownerPath), { code: 'ENOENT' });
+    assert.ok(f.rows.some(row => row.pid === opened.main.pid && row.executable === '/fixture/unrelated'));
+  }
 });
 
 for (const first of ['CLI', 'Desktop']) for (const closeFirst of ['CLI', 'Desktop']) {

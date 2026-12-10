@@ -104,19 +104,18 @@ export function createCodexProfileAccounts(store, { defaultUserHome, terminalEnv
       throw error;
     } finally {
       if (held && !preserve && desktopOwner) {
-        await withProfileOperation(store, profile.id, { waitMs: 5000, ...lockOptions }, async () => {
-          try {
-            if (result) {
-              const owners = await readProfileOwners(profile.root);
-              if (!owners.some(current => JSON.stringify(current) === JSON.stringify(desktopOwner)))
-                throw new Error('Desktop reservation changed during the Codex account check. Check sign-in again.');
-              await checkBinding();
-            }
-          } finally {
-            await releaseProfileParticipant(profile.root, owner);
-            await rm(cwd, { recursive: true });
+        try {
+          if (result) {
+            const owners = await readProfileOwners(profile.root);
+            if (!owners.some(current => JSON.stringify(current) === JSON.stringify(desktopOwner)))
+              throw new Error('Desktop reservation changed during the Codex account check. Check sign-in again.');
+            await checkBinding();
           }
-        });
+        } finally {
+          // A live account member excludes other membership changes, including Desktop close.
+          await releaseProfileParticipant(profile.root, owner);
+          await rm(cwd, { recursive: true });
+        }
       } else if (held && !preserve) await release(lock, owner);
       if (!preserve && !desktopOwner) await rm(cwd, { recursive: true });
     }

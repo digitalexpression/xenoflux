@@ -20,6 +20,50 @@ async function createDialog(page, name) {
   await page.getByRole('textbox', { name: 'Name' }).fill(name);
 }
 
+test('a foreground inventory cannot overwrite a completed account check', async ({ page }) => {
+  const checking = Promise.withResolvers(), finishCheck = Promise.withResolvers();
+  const staleRead = Promise.withResolvers(), finishStaleRead = Promise.withResolvers();
+  const account = { accountFinding: { state: 'signed-in', lastChecked: false },
+    account: { label: 'member@example.test', lastChecked: false } };
+  const profile = name => ({ name, client: 'codex', state: 'ready', binding: 'no project', summary: 'Managed profile', folder: '/fixture/' + name,
+    accountCheck: name === 'First', accountFinding: { state: 'saved', lastChecked: false },
+    cli: { state: 'not-running', text: 'not running' }, desktop: { state: 'not-running', text: 'closed' },
+    clientActions: [{ id: 'open-terminal', label: 'Open in Terminal' }], moreMenu: null });
+  let signedIn = false, reads = 0;
+  await page.route('**/api/profiles/refresh', async route => {
+    const first = { ...profile('First'), ...(signedIn ? account : {}) };
+    if (!route.request().postDataJSON().background && ++reads === 2) {
+      staleRead.resolve();
+      await finishStaleRead.promise;
+    }
+    await route.fulfill({ json: { profiles: [first, profile('Second')], notes: [], simulated: false } });
+  });
+  await page.route('**/api/profiles/First/account', async route => {
+    checking.resolve();
+    await finishCheck.promise;
+    signedIn = true;
+    await route.fulfill({ json: { state: 'signed-in', accountUpdate: account } });
+  });
+  await page.route('**/api/profiles/Second/clients', route => route.fulfill({ json: { status: 'success', message: 'Terminal opened' } }));
+  try {
+    await openProfiles(page);
+    await checking.promise;
+    const first = page.getByRole('article', { name: 'First', exact: true });
+    const second = page.getByRole('article', { name: 'Second', exact: true });
+    await second.getByRole('button', { name: 'Open in Terminal for Second', exact: true }).click();
+    await staleRead.promise;
+    finishCheck.resolve();
+    await expect(first.getByText('member@example.test', { exact: true })).toBeVisible();
+    finishStaleRead.resolve();
+    await expect(second.getByText('Terminal opened', { exact: true })).toBeVisible();
+    await expect(first.getByText('member@example.test', { exact: true })).toBeVisible();
+    expect(reads).toBe(3);
+  } finally {
+    finishCheck.resolve();
+    finishStaleRead.resolve();
+  }
+});
+
 test('Profiles checks available CLI accounts on visits and after changes to native findings', async ({ page }) => {
   const checks = [];
   let foregroundReads = 0;

@@ -206,7 +206,7 @@ export async function recoverProfileRun(store, name, {
       if (fresh.accountDesktop) {
         const plan = { profileId: current.id, nativeRoot: fresh.native.root, home, desktopData, environmentId: id };
         const { processes: allowedProcesses } = await observeCodexDesktopPeer(store, plan, fresh.accountDesktop, instanceRuntime,
-          { allowAncestor: true });
+          { allowAncestor: true, recovering: true });
         await instanceRuntime.assertResourcesIdle([cwd]);
         await instanceRuntime.assertResourcesIdle([fresh.native.root, ...resources], { allowedProcesses, profileHome: home });
       } else await instanceRuntime.assertResourcesIdle([fresh.native.root, cwd, ...resources].filter(Boolean));
