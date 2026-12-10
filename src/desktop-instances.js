@@ -13,7 +13,8 @@ import { prepareProfileApp, loadPreparedProfileApp, validateProfileApp } from '.
 import { reserveInstanceControl, releaseInstanceControl } from './desktop-instance-guard.js';
 import { createLogStorage } from './log-storage.js';
 import { acquire, exists, globalLock, privateDirectory, readJSON, record, release } from './metadata.js';
-import { acquireNativeParticipant, assertNoLegacyAuditLease, isCodexCliParticipant, readProfileOwners, releaseProfileParticipant } from './profile-reservations.js';
+import { acquireNativeParticipant, assertNoLegacyAuditLease, isCodexAccountCheckParticipant, isCodexCliParticipant,
+  readProfileOwners, releaseProfileParticipant } from './profile-reservations.js';
 import { assertCodexHolder, assertSavedCodexSignIn, codexResourcePaths as resources, nativeProcessRow as rowValid,
   nativeRootIdentity, observeCodexCli } from './native-participants.js';
 
@@ -154,8 +155,9 @@ async function assertLaunchReceipt(store, state) {
   if (!state.main || !equal(await readJSON(receiptPath(store, state)), launchReceipt(state)))
     throw new Error('Desktop launch receipt is missing or changed; preserving the instance');
 }
-async function observation(state, runtime) {
+async function observation(state, runtime, { allowAncestor = false } = {}) {
   if (state.main) return runtime.observe(state.main, { trackedProcesses: state.processes,
+    ...(allowAncestor ? { allowAncestor } : {}),
     ...(state.launcherPaths?.signedShortcut ? { helperExecutable: await pinnedHelper(state) } : {}) });
   if (state.phase === 'opening') {
     const baseline = new Set(state.baselineMains.map(processIdentity));
@@ -210,14 +212,14 @@ async function recoveryObservation(store, state, runtime, { legacyDeviceChanged 
     throw new Error('Desktop process ownership is uncertain; preserving its reservation');
   return { status: 'stopped', processes: [] };
 }
-/** Attest the exact Desktop peer of a named CLI, under the profile operation guard. */
-export async function observeCodexDesktopPeer(store, plan, owner, runtime, { joining = false } = {}) {
+/** Attest an exact Desktop peer under the profile operation guard. */
+export async function observeCodexDesktopPeer(store, plan, owner, runtime, { joining = false, allowAncestor = false } = {}) {
   const state = await readState(store, plan.profileId);
   if (!state || !equal(state.owner, owner) || state.plan.home !== plan.home || state.plan.nativeRoot !== plan.nativeRoot
     || state.plan.environmentId !== plan.environmentId || !await ownedReservation(state))
     throw new Error('Desktop peer does not match its saved reservation.');
   await assertBinding(store, state, runtime);
-  const observed = await observation(state, runtime);
+  const observed = await observation(state, runtime, { allowAncestor });
   if (observed.status === 'stopped' && !joining) return observed;
   if (observed.status !== 'running' || observed.orphaned || !observed.processes.every(rowValid)
     || (joining ? state.phase !== 'running' : !['opening', 'running', 'closing'].includes(state.phase)))
@@ -228,7 +230,8 @@ export async function observeCodexDesktopPeer(store, plan, owner, runtime, { joi
     if (!state.plan.rootIdentity || !sameDesktopApp(planned, currentApp)
       || ['version', 'build', 'asarSha256'].some(key => planned[key] !== currentApp[key]))
       throw new Error('Desktop installation or profile identity changed; reopen Desktop before sharing this profile.');
-    await assertCodexHolder(runtime, [state.plan.desktopData], observed.processes);
+    await runtime.assertResourcesIdle(resources(state.plan), { allowedProcesses: observed.processes, profileHome: state.plan.home,
+      requiredHolderPath: state.plan.desktopData });
   }
   return observed;
 }
@@ -243,6 +246,8 @@ async function finishStopped(store, state, runtime, options, binding, bootstrapC
   const owners = await exists(join(state.plan.nativeRoot, '.run-lock')) ? await readProfileOwners(state.plan.nativeRoot) : [];
   if (reserved !== owners.some(owner => equal(owner, state.owner)))
     throw new Error('Desktop profile reservation changed; preserving it');
+  if (owners.some(isCodexAccountCheckParticipant))
+    throw new Error('Finish or recover the Codex account check before releasing Desktop.');
   const reviews = owners.filter(owner => owner.kind === 'review-task');
   if (binding.legacyDeviceChanged && !reserved && (owners.length !== reviews.length
     || reviews.some(review => review.storePath !== state.owner.storePath || review.profileId !== state.profileId
@@ -596,6 +601,8 @@ export async function closeDesktopInstance(store, name, { runtime = createDeskto
     }
     const binding = await assertBinding(store, state, runtime, { allowLegacyDeviceChange: true });
     if (!await ownedReservation(state)) throw new Error('Desktop instance reservation is missing; preserving state');
+    if ((await readProfileOwners(state.plan.nativeRoot)).some(isCodexAccountCheckParticipant))
+      throw new Error('Finish or recover the Codex account check before closing Desktop.');
     const observed = await recoveryObservation(store, state, runtime, binding);
     if (observed.status !== 'stopped') {
       if (observed.status !== 'running' || observed.orphaned || !state.main) throw new Error('Desktop ownership is uncertain; it was not closed');
@@ -634,7 +641,7 @@ export async function recoverDesktopInstance(store, name, { runtime = createDesk
   });
 }
 
-export async function listDesktopInstances(store, { observe = false, runtime = createDesktopInstanceRuntime(), ...options } = {}) {
+export async function listDesktopInstances(store, { observe = false, reconcileStopped = true, runtime = createDesktopInstanceRuntime(), ...options } = {}) {
   const root = paths(store, '').root;
   if (!await exists(root)) return { instances: [], observation: observe ? 'processes' : 'last-recorded', liveHomeChanged: false };
   await privateDirectory(root);
@@ -650,7 +657,7 @@ export async function listDesktopInstances(store, { observe = false, runtime = c
     if (observe) {
       try { item.observed = await recoveryObservation(store, state, runtime); }
       catch (error) { item.observed = { status: 'unavailable', code: error.code ?? 'OBSERVATION_FAILED' }; }
-      if (item.observed.status === 'stopped' && ['running', 'closing'].includes(state.phase)) {
+      if (reconcileStopped && item.observed.status === 'stopped' && ['running', 'closing'].includes(state.phase)) {
         try { await reconcileDesktopInstance(store, id, { ...options, runtime }); continue; }
         catch (error) { item.observed = { status: 'unavailable', code: error.code ?? 'RECONCILIATION_FAILED' }; }
       }

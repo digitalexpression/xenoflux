@@ -7,6 +7,34 @@ import { join } from 'node:path';
 import { prepareAuditStartup } from '../src/audit-startup.js';
 import { probeAuditVersion } from '../src/audit-native-version.js';
 
+test('a disposable Codex runtime can read linked sign-in without writing to the live profile',
+  { skip: process.platform !== 'darwin' }, async t => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'xfx-account-policy-')));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const source = join(root, 'profile'), home = join(root, 'scratch');
+    await Promise.all([mkdir(source, { mode: 0o700 }), mkdir(home, { mode: 0o700 })]);
+    const original = join(source, 'auth.json'), linked = join(home, 'auth.json'), desktop = join(source, 'desktop-data');
+    await writeFile(original, 'saved sign-in fixture');
+    await writeFile(desktop, 'existing Desktop data');
+    await symlink(original, linked);
+    const program = `
+      const { readFileSync, unlinkSync, writeFileSync } = require('node:fs');
+      const { strict: assert } = require('node:assert');
+      const [linked, desktop, scratch] = process.argv.slice(1);
+      assert.equal(readFileSync(linked, 'utf8'), 'saved sign-in fixture');
+      assert.throws(() => writeFileSync(linked, 'replacement'), { code: 'EPERM' });
+      assert.throws(() => unlinkSync(linked), { code: 'EPERM' });
+      assert.throws(() => writeFileSync(desktop, 'replacement'), { code: 'EPERM' });
+      writeFileSync(scratch, 'private runtime file');
+    `;
+    const prepared = await prepareAuditStartup({ profile: { home, executable: process.execPath },
+      directory: join(root, 'policy'), readOnlyRoot: source,
+      args: ['-e', program, linked, desktop, join(home, 'runtime-file')] });
+    const result = spawnSync(prepared.executable, prepared.args, { encoding: 'utf8', timeout: 10000 });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(await readFile(desktop, 'utf8'), 'existing Desktop data');
+  });
+
 test('macOS startup policy blocks saved profile refreshes while allowing runtime and child writes', async t => {
   if (process.platform !== 'darwin') { t.skip('sandbox-exec policy enforcement is macOS-only'); return; }
   const root = await mkdtemp(join(tmpdir(), 'xfx-audit-startup-'));

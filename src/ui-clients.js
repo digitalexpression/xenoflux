@@ -1,9 +1,11 @@
 // Read-only client state for the Profiles screen: which processes hold a
 // profile's Codex files, and whether each holder belongs to a Codex Desktop app
 // or a standalone CLI. Inspection never closes, signals or starts anything.
+import { execFile } from 'node:child_process';
 import { lstat } from 'node:fs/promises';
 import { basename, join } from 'node:path';
-import { inspectNativeResources } from './audit-profile.js';
+import { promisify } from 'node:util';
+import { inspectNativeResources, parseNativeResourceResult } from './audit-profile.js';
 import { createCodexDesktopSurface } from './desktop-surface.js';
 
 const TARGETS = ['config.toml', 'auth.json', 'state_5.sqlite', 'state_5.sqlite-wal', 'state_5.sqlite-shm'];
@@ -16,6 +18,31 @@ async function presentTargets(home) {
     catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
   return present;
+}
+
+/**
+ * One complete same-user lsof scan shared by every holder check of a single
+ * Profiles read. Each exact-path lsof call scans every process anyway, so one
+ * scan replaces a call per file. Any scan failure rejects, and callers report
+ * the client state as unknown.
+ */
+export function createResourceScan(homes, { runExecFile = promisify(execFile) } = {}) {
+  const targets = homes.filter(Boolean).flatMap(home => TARGETS.map(name => join(home, name)));
+  let scan;
+  return async paths => {
+    scan ??= runExecFile('/usr/sbin/lsof', ['-nP', '-Fpcun', '-u', String(process.getuid())], {
+      cwd: '/', env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL: 'C' }, encoding: 'utf8', maxBuffer: 64 << 20, timeout: 5000 })
+      .then(({ stdout, stderr }) => {
+        if (stderr) throw new Error('Native profile resource inspection returned warnings');
+        return parseNativeResourceResult(stdout, targets);
+      });
+    const { clients: matches, records } = await scan;
+    const clients = matches.flatMap(client => {
+      const matched = client.paths.filter(path => paths.includes(path));
+      return matched.length ? [{ ...client, paths: matched }] : [];
+    });
+    return { pids: [...new Set(clients.map(client => client.pid))], clients, records, partial: false };
+  };
 }
 
 const insideApp = executable => /\.app\/Contents\//.test(executable ?? '');

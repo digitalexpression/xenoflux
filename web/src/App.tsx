@@ -17,7 +17,10 @@ export function App() {
     const load = () => apiGet<Info>('/api/info').then(value => { setInfo(value); setError(null); }, setError);
     host.boot().then(load, setError);
     // The run banner reflects runs started elsewhere; refresh it gently.
-    const refresh = window.setInterval(() => { void apiGet<Info>('/api/info').then(setInfo, () => {}); }, 15000);
+    const refresh = window.setInterval(() => {
+      if (document.visibilityState === 'hidden') return;
+      void apiGet<Info>('/api/info').then(setInfo, () => {});
+    }, 15000);
     const changed = () => { void load(); };
     window.addEventListener('xenoflux-info-changed', changed);
     return () => { window.clearInterval(refresh); window.removeEventListener('xenoflux-info-changed', changed); };

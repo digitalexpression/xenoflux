@@ -63,9 +63,13 @@ refresh credentials. Report the surface that provides the identity.
 Profile cards may retain an expired account observation as **last checked** while
 its executable and roots still match. Displaying that observation never renews
 account qualification or permits task admission.
-An interrupted Codex account check retains its exclusive reservation. Recover it
-only for the matching local profile or Default after verifying a stopped owner,
-unchanged recorded roots, and idle native resources.
+A named Codex account check may share a reservation with its verified Desktop
+instance. The check uses a disposable native home and reads the selected
+profile's saved sign-in and configuration through write-protected links.
+An interrupted check retains its own reservation. Recover it only for the
+matching local profile or Default after verifying a stopped owner, unchanged
+recorded roots, and quiescent resources apart from the exact verified Desktop
+peer, if present.
 
 ## Profile creation, copying and Undo
 

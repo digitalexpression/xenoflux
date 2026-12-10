@@ -177,8 +177,7 @@ export function managedNativeProfiles({ store, profilesBase, defaultUserHome = h
         || !same(roots, await routeIdentity(profile))) throw new Error('The native account binding changed during the check.');
       observations.set(key, { client, ...status, qualification, runtimeVersion, roots, binary: [profile.executable, profile.executableIdentity],
         expiresAt: qualification?.expiresAt ?? Date.now() + freshnessMs });
-      const { accountLabel, ...publicStatus } = status;
-      return { ...publicStatus, accountScope: client === 'claude-code' ? 'per-root' : qualification?.scope ?? 'unverified',
+      return { ...status, runtimeVersion, accountScope: client === 'claude-code' ? 'per-root' : qualification?.scope ?? 'unverified',
         accountIndependence: 'not verified' };
     } catch (error) {
       preserve = error?.code === 'SHUTDOWN_FAILED' || (attempted && error.process?.shutdown.groupTerminated !== true);

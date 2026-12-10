@@ -3,7 +3,7 @@ import type { MouseEvent, RefObject } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { ChevronDown, CircleCheck, CircleX, Ellipsis, FolderOpen, LogIn, Monitor, PanelRight, Play, Plus, ScanLine, Square, Terminal, TriangleAlert, X } from 'lucide-react';
 import { ApiError, apiGet, apiPost } from '@/api/client';
-import type { ClientAction, ClientActionResult, ClientInfo, ClientState, MenuAction, NativeSigninAttempt, ProfileCard, ProfileClient, ProfilesView, StatusKind } from '@/api/types';
+import type { ClientAction, ClientActionResult, ClientInfo, ClientState, MenuAction, NativeSigninAttempt, ProfileAccountUpdate, ProfileCard, ProfileClient, ProfilesView, StatusKind } from '@/api/types';
 import { setupInspectHref, setupParams } from '@/components/setup-inventory';
 import { Loading, LoadError, Page, useInfo } from '@/components/layout';
 import { ErrorPanel, SimulatedNote, WarningAlert } from '@/components/notices';
@@ -56,6 +56,19 @@ function accountFreshness(profile: ProfileCard) {
   if (profile.accountFinding?.lastChecked) return 'stale';
   return profile.accountFinding?.state === 'unchecked' ? 'unchecked' : 'current';
 }
+function withAccountUpdate(profile: ProfileCard, update: ProfileAccountUpdate): ProfileCard {
+  const { account, accountFinding, signIn, accountScope, setupVersion, signInAction } = update;
+  return {
+    ...profile,
+    account: account ?? undefined,
+    accountFinding,
+    signIn: signIn ?? profile.signIn,
+    accountScope: accountScope ?? profile.accountScope,
+    setup: profile.setup && setupVersion !== undefined ? { ...profile.setup, version: setupVersion } : profile.setup,
+    clientActions: signInAction === undefined ? profile.clientActions
+      : [...profile.clientActions.filter(action => action.id !== 'signin'), ...(signInAction ? [signInAction] : [])],
+  };
+}
 const desktopActions = new Set(['open-desktop', 'focus-desktop', 'close-desktop']);
 const primaryClientActions = new Set(['open-terminal', 'show-terminal', 'open-desktop', 'focus-desktop']);
 const actionIcons: Partial<Record<string, typeof Play>> = {
@@ -90,9 +103,9 @@ export function Profiles() {
   const [signIn, setSignIn] = useState<{ profile: ProfileCard; heading: HTMLHeadingElement | null } | null>(null);
   const [checkingAccount, setCheckingAccount] = useState<string | null>(null);
   const [busyClients, setBusyClients] = useState<Record<string, string>>({});
-  const view = useResource(async () => {
+  const view = useResource(async ({ background }) => {
     if (info?.mode === 'engine') {
-      try { return await apiPost<ProfilesView>('/api/profiles/refresh'); }
+      try { return await apiPost<ProfilesView>('/api/profiles/refresh', { background }); }
       catch (error) {
         if (!(error instanceof ApiError && [404, 405].includes(error.status))) throw error;
       }
@@ -113,10 +126,12 @@ export function Profiles() {
   const dockInspector = useSyncExternalStore(subscribeInspectorDock, canDockInspector);
   const [revealing, setRevealing] = useState<string | null>(null);
   const [icons, setIcons] = useState<ClientIcons>({});
-  const { data, loading, reload } = view;
+  const { data, loading, reload, updateData } = view;
   const clientControls = info?.features.clientControls;
-  const finishAccountCheck = useEffectEvent(async (key: string, checked: boolean) => {
-    if (checked && !signIn) await reload();
+  const finishAccountCheck = useEffectEvent((profile: ProfileCard, update?: ProfileAccountUpdate) => {
+    const key = cardKey(profile);
+    if (update) updateData(current => ({ ...current, profiles: current.profiles.map(card =>
+      cardKey(card) === key && card.folder === profile.folder ? withAccountUpdate(card, update) : card) }));
     pendingClients.current.delete(key);
     setCheckingAccount(null);
   });
@@ -139,8 +154,8 @@ export function Profiles() {
     checkedOnVisit.current.set(key, accountFreshness(profile));
     pendingClients.current.add(key);
     setCheckingAccount(key);
-    void apiPost(`/api/profiles/${encodeURIComponent(name)}/account`, { client })
-      .then(() => finishAccountCheck(key, true), () => finishAccountCheck(key, false));
+    void apiPost<{ accountUpdate: ProfileAccountUpdate }>(`/api/profiles/${encodeURIComponent(name)}/account`, { client })
+      .then(result => finishAccountCheck(profile, result.accountUpdate), () => finishAccountCheck(profile));
   }, [clientControls, data, loading, signIn, checkingAccount, busyClients]);
 
   useEffect(() => {

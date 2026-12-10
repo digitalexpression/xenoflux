@@ -42,6 +42,7 @@ async function probeMetadata({ executable, cwd, env, signal, timeoutMs = 2000, m
   let exited = false;
   let childClosed = false;
   let exitCode = null;
+  let protocolComplete = false;
   let settled = false;
   let finishing = null;
   let abortHandler;
@@ -89,7 +90,12 @@ async function probeMetadata({ executable, cwd, env, signal, timeoutMs = 2000, m
   };
   const completeNormally = () => {
     if (settled || finishing || !exited || !childClosed) return;
-    if (groupAlive()) { void finish('PROTOCOL_ERROR'); return; }
+    if (groupAlive()) {
+      // The launcher can exit just before a native helper leaves its group.
+      // Only a complete reply and a clean exit qualify for a graceful wait.
+      void finish(protocolComplete && allowedExits.includes(exitCode) && !stdout.length ? null : 'PROTOCOL_ERROR');
+      return;
+    }
     settled = true;
     clearTimeout(timer);
     if (signal && abortHandler) signal.removeEventListener('abort', abortHandler);
@@ -109,7 +115,10 @@ async function probeMetadata({ executable, cwd, env, signal, timeoutMs = 2000, m
       while ((newline = stdout.indexOf(10)) !== -1) {
         const line = utf8.decode(stdout.subarray(0, newline)).trim();
         stdout = stdout.subarray(newline + 1);
-        if (line && protocol.onMessage(JSON.parse(line), send)) child.stdin.end();
+        if (line && protocol.onMessage(JSON.parse(line), send)) {
+          protocolComplete = true;
+          child.stdin.end();
+        }
       }
     } catch { void finish('PROTOCOL_ERROR'); }
   });
@@ -185,7 +194,7 @@ function codexAccountObservation(account) {
   return { state: 'signed-in', ...(accountLabel ? { accountLabel } : {}) };
 }
 
-export async function probeCodexAccount({ timeoutMs = 10000, ...options }) {
+export async function probeCodexAccount({ timeoutMs = 10000, args = ['app-server'], ...options }) {
   let initialized = false, observation;
   const initialize = { jsonrpc: '2.0', id: 1, method: 'initialize',
     params: { clientInfo: { name: 'xfx-account-check', title: 'Xenoflux Account Check', version: '1' }, capabilities: null } };
@@ -210,7 +219,7 @@ export async function probeCodexAccount({ timeoutMs = 10000, ...options }) {
       throw probeError('PROTOCOL_ERROR');
     },
   };
-  await probeMetadata({ ...options, args: ['app-server'], timeoutMs, protocol });
+  await probeMetadata({ ...options, args, timeoutMs, protocol });
   if (!observation) throw probeError('PROTOCOL_ERROR');
   return observation;
 }

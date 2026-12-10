@@ -5,7 +5,7 @@ export interface Resource<T> {
   error: Error | null;
   loading: boolean;
   reload: () => Promise<boolean>;
-  setData: (value: T) => void;
+  updateData: (update: (value: T) => T) => void;
 }
 interface ResourceRead { background: boolean }
 interface ResourcePolicy { live?: boolean; paused?: boolean }
@@ -18,6 +18,7 @@ export function useResource<T>(load: (read: ResourceRead) => Promise<T>, key: st
   const latest = useRef(load);
   const paused = useRef(policy.paused);
   const request = useRef<Resource<T>['reload'] | null>(null);
+  const revision = useRef(0);
   latest.current = load;
   paused.current = policy.paused;
 
@@ -37,16 +38,18 @@ export function useResource<T>(load: (read: ResourceRead) => Promise<T>, key: st
       if (inFlight) { reloadQueued = true; return; }
       inFlight = true;
       const loader = latest.current;
+      const readRevision = revision.current;
+      const canPublish = () => current && !reloadQueued && (!background || readRevision === revision.current);
       let accepted = false;
       try {
         const value = await Promise.resolve().then(() => loader({ background }));
-        if (current && !reloadQueued) {
+        if (canPublish()) {
           setData(value);
           setError(null);
           accepted = true;
         }
       } catch (reason) {
-        if (current && !reloadQueued) {
+        if (canPublish()) {
           const error = reason instanceof Error
             ? reason
             : new Error(typeof reason === 'string' ? reason : 'Resource read failed', { cause: reason });
@@ -87,5 +90,9 @@ export function useResource<T>(load: (read: ResourceRead) => Promise<T>, key: st
   }, [key, policy.live]);
 
   const reload = useCallback(() => request.current?.() ?? Promise.resolve(false), []);
-  return { data, error, loading, reload, setData };
+  const updateData = useCallback((update: (value: T) => T) => {
+    revision.current++;
+    setData(value => value === null ? null : update(value));
+  }, []);
+  return { data, error, loading, reload, updateData };
 }

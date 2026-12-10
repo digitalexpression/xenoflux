@@ -456,6 +456,53 @@ test('resource inspection allows only the exact live review participant identity
   await assert.rejects(unrelated.assertResourcesIdle([home], { allowedProcesses: [holder] }), { code: 'RESOURCE_BUSY' });
 });
 
+test('one scan verifies a Desktop holder and rejects other writers anywhere in the shared resources', async () => {
+  const home = '/fixture/home', data = '/fixture/desktop-data', ramLog = '/fixture/log.sqlite';
+  const header = pid => `p${pid}\ncCodex\nu501\n`;
+  const handle = path => `f12\ntREG\nn${path}\n`;
+  let output = header(ownMain.pid) + handle(`${home}/state.sqlite`), scans = 0;
+  const runtime = createDesktopInstanceRuntime(opts({
+    processSnapshot: async () => [self, ownMain],
+    lstat: async path => ({ isDirectory: () => path !== ramLog, isSymbolicLink: () => false }),
+    realpath: async path => path,
+    execFile: async (_file, args) => {
+      scans++;
+      assert.deepEqual(args, ['-nP', '-Fpcunt', '-u', '501']);
+      return { stdout: output, stderr: '' };
+    },
+  }));
+  const check = () => runtime.assertResourcesIdle([home, data, ramLog], { allowedProcesses: [ownMain], profileHome: home,
+    requiredHolderPath: data });
+  await assert.rejects(check(), { code: 'CODEX_HOLDER_UNVERIFIED' });
+  output += handle(`${data}/LOCK`);
+  assert.deepEqual(await check(), { idle: true, processes: [ownMain] });
+  output += header(self.pid) + handle(ramLog);
+  await assert.rejects(check(), { code: 'RESOURCE_BUSY' });
+  assert.equal(scans, 3);
+});
+
+test('one inventory shares resource observations without reusing them for a later inventory or action', async () => {
+  const first = '/fixture/first', next = '/fixture/next';
+  let scanned = 0, path = first;
+  const runtime = createDesktopInstanceRuntime(opts({
+    processSnapshot: async () => [self],
+    lstat: async () => ({ isDirectory: () => true, isSymbolicLink: () => false }),
+    realpath: async path => path,
+    execFile: async () => {
+      scanned++;
+      return { stdout: `p${self.pid}\ncCLI\nu501\nf12\ntREG\nn${path}/store.db\n`, stderr: '' };
+    },
+  }));
+  const display = runtime.createDisplayResourceInspector();
+  await assert.rejects(display([first]), { code: 'RESOURCE_BUSY' });
+  path = next;
+  assert.deepEqual(await display([next]), { idle: true, processes: [] });
+  assert.equal(scanned, 1);
+  await assert.rejects(runtime.createDisplayResourceInspector()([next]), { code: 'RESOURCE_BUSY' });
+  await assert.rejects(runtime.assertResourcesIdle([next]), { code: 'RESOURCE_BUSY' });
+  assert.equal(scanned, 3);
+});
+
 test('passive plugin-cache references allow launch but every active database handle still blocks', async () => {
   const home = '/fixture/home', data = '/fixture/desktop-data';
   const cache = `${home}/plugins/cache/chrome/extension-host`;

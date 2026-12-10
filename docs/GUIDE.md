@@ -183,15 +183,16 @@ An absent CLI or sign-in does not prevent inspection of a safely readable profil
 
 Use **Change setup…** to select a profile and optionally include project
 instructions and settings from a repository. Expand the source groups or use
-**Find a source** to search them. Select any source to see its evidence in the
-Inspector, which stays beside the list on wide screens and above it on narrow
-screens. **Reading limits** shows what the current read covered. **Refresh setup**
-rereads the selected scope. Invalid repository paths show an error.
+**Find a source** to search them. Matching names and kinds share a row across
+scope columns. Select a row, then choose a source in the Inspector when several
+are listed. **Reading limits** shows what the current read covered. **Refresh
+setup** rereads the selected scope. Invalid repository paths show an error.
 
 Choose **Compare with…** to select another profile from the same or a different
 vendor. Setup comparisons use side-by-side columns, search and collapsible
-categories. Use **Reading limits**, **Change profiles**, or **Refresh setups**
-from the comparison toolbar.
+categories. **Compare this item…** in the Inspector starts the comparison with
+that item in search. Use **Reading limits**, **Change profiles**, or **Refresh
+setups** from the comparison toolbar.
 Same-vendor comparisons retain **Same**, **Different**, **Could not compare**
 and **Not applicable** within the sources read. Choose a row to see its full
 content diff, source evidence and available copy actions. In different-vendor

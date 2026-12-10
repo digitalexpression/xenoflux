@@ -10,6 +10,7 @@ import { launchHome } from '../src/launcher.js';
 import { recoverProfileRun } from '../src/profile-recovery.js';
 import { createCodexProfileAccounts } from '../src/codex-profile-accounts.js';
 import { withProfileOperation } from '../src/desktop-instances.js';
+import { createDesktopInstanceRuntime } from '../src/desktop-instance-runtime.js';
 import { acquireCopilotAccount } from '../src/copilot-account-lock.js';
 import { nativeRootIdentity } from '../src/native-participants.js';
 import { acquireNativeParticipant, readProfileOwners } from '../src/profile-reservations.js';
@@ -56,20 +57,51 @@ test('recovers interrupted Codex account checks only after their owner and write
     assert.equal((await recoverProfileRun(f.store, name, opts(f))).kind, 'native-account-status');
     await assert.rejects(recoverProfileRun(f.store, name, opts(f, { apply: true, isAlive: () => true })), /owner may still be live/);
     await assert.rejects(recoverProfileRun(f.store, name, opts(f, { apply: true,
-      runtime: runtime(async () => { throw new Error('Still in use'); }),
+      instanceRuntime: { async assertResourcesIdle() { throw new Error('Still in use'); } },
     })), /Still in use/);
     assert.equal(await readFile(ownerPath, 'utf8'), owner);
     let inspected = false;
-    const result = await recoverProfileRun(f.store, name, opts(f, { apply: true, runtime: runtime(async scope => {
-      assert.ok(scope.cliExecutables.includes(f.executable));
-      assert.ok(scope.resourcePaths.includes(root));
-      assert.ok(scope.resourcePaths.includes(cwd));
-      inspected = true;
-    }) }));
+    const result = await recoverProfileRun(f.store, name, opts(f, {
+      apply: true, runtime: runtime(async () => { throw new Error('Desktop is open'); }),
+      instanceRuntime: { async assertResourcesIdle(paths) {
+        assert.ok(paths.includes(root));
+        assert.ok(paths.includes(cwd));
+        inspected = true;
+      } },
+    }));
     assert.equal(result.status, 'recovered');
     assert.equal(inspected, true);
     await assert.rejects(access(ownerPath), { code: 'ENOENT' });
   }
+});
+
+test('an older account reservation can recover with unrelated Desktop open and preserves a live holder of its profile', async t => {
+  const f = await fixture(t);
+  const [profile] = (await f.store.read()).profiles;
+  const lock = join(f.made.root, '.run-lock');
+  await mkdir(lock, { mode: 0o700 });
+  const owner = { kind: 'native-account-status', profileId: profile.id, host: hostname(), pid: 12345,
+    storePath: f.store.directory, runId: randomUUID() };
+  const ownerPath = join(lock, 'owner.json');
+  await writeFile(ownerPath, JSON.stringify(owner), { mode: 0o600 });
+  const desktop = { pid: 23456, ppid: 1, uid: process.getuid(), startedAt: 'Mon Dec  7 12:00:00 2026',
+    executable: '/Applications/ChatGPT.app/Contents/MacOS/ChatGPT' };
+  let openFile = join(f.made.root, 'codex-home', 'config.toml');
+  const instanceRuntime = createDesktopInstanceRuntime({
+    processSnapshot: async () => [desktop],
+    async execFile(command) {
+      assert.equal(command, '/usr/sbin/lsof');
+      return { stdout: `p${desktop.pid}\ncChatGPT\nu${desktop.uid}\nf12\ntREG\nn${openFile}\n`, stderr: '' };
+    },
+  });
+  const recovery = opts(f, { apply: true, instanceRuntime,
+    runtime: runtime(async () => { throw new Error('Desktop is open'); }) });
+  await assert.rejects(recoverProfileRun(f.store, 'Research', recovery), { code: 'RESOURCE_BUSY' });
+  assert.deepEqual(JSON.parse(await readFile(ownerPath, 'utf8')), owner);
+
+  openFile = join(f.root, 'other-profile', 'state_5.sqlite');
+  assert.equal((await recoverProfileRun(f.store, 'Research', recovery)).status, 'recovered');
+  await assert.rejects(access(ownerPath), { code: 'ENOENT' });
 });
 
 test('a finished Codex account check releases its exact reservation while another profile operation holds the guard', async t => {

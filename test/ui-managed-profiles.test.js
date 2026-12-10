@@ -101,7 +101,13 @@ printf '%s\\n' 'GitHub Copilot CLI 1.0.107.' "Run 'copilot update' to check for 
   const card = async () => (await json(get('/api/profiles'))).profiles.find(profile => profile.name === 'Target');
   assert.equal((await card()).accountScope, 'unverified');
   const account = () => json(post('/api/profiles/Target/account', { client: 'copilot', accountQualification: { scope: 'shared' } }));
-  assert.equal((await account()).state, 'signed-out');
+  const signedOut = await account();
+  assert.equal(signedOut.state, 'signed-out');
+  assert.deepEqual(signedOut.accountUpdate, {
+    account: null, accountFinding: { state: 'signed-out', lastChecked: false },
+    signIn: 'Signed out', accountScope: 'unverified', setupVersion: '1.0.107',
+    signInAction: { id: 'signin', label: 'Sign in with GitHub' },
+  });
   assert.equal((await card()).signIn, 'Signed out');
   assert.equal(statusRoutes.length, 1, 'signed-out managed route does not try stock');
   const catalog = () => json(get('/api/catalog?' + new URLSearchParams({ profile: 'Target', client: 'copilot', workspace: repository })), 422);
@@ -111,7 +117,11 @@ printf '%s\\n' 'GitHub Copilot CLI 1.0.107.' "Run 'copilot update' to check for 
   assert.equal((await card()).accountScope, 'unverified');
   managedStatus = { ...managedStatus, route: 'user' };
   const scoped = await account();
-  assert.deepEqual(scoped, { state: 'signed-in', route: 'user', accountScope: 'per-root', accountIndependence: 'not verified' });
+  assert.deepEqual(scoped, {
+    state: 'signed-in', route: 'user', accountScope: 'per-root', accountIndependence: 'not verified',
+    accountUpdate: { account: null, accountFinding: { state: 'signed-in', lastChecked: false },
+      signIn: 'Signed in', accountScope: 'per-root', setupVersion: '1.0.107', signInAction: null },
+  });
   assert.equal((await card()).accountScope, 'per-root');
   assert.match((await card()).setup.command, /COPILOT_HOME=.*--no-auto-update/);
   assert.equal(JSON.stringify(await store.read()).includes('accountQualification'), false);

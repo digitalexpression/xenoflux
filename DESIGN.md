@@ -332,11 +332,13 @@ controls with their existing-setup scope. Stack inventory columns below 800px.
 Keep the selected setup and optional repository scope above the current read.
 Use the comparison view's icon-labeled collapsible categories for the compact
 source inventory. Keep source search above the rows and open matching categories
-while searching. The Inspector stays beside the list on wide screens and above it
-on narrow screens. Give the list and inspector independent scrolling. Select a row
-to see values, source locations, file previews and category coverage. Keep reading
-limits, setup selection and refresh in the toolbar. Refresh is explicit. Browsing
-source evidence uses the current read.
+while searching. Put matching names and kinds on one row, with Profile, User and
+Repository columns and an Other sources column when needed. Reflow columns as
+labeled values on narrow lists. Use the Inspector to distinguish individual
+source records and show values, locations, previews and category coverage. It
+stays beside the list on wide screens and above it on narrow screens, with
+independent scrolling. Keep reading limits, setup selection and explicit refresh
+in the toolbar. Browsing source evidence uses the current read.
 
 Use one compact frame for same-client and mixed-client comparisons, with aligned
 profile columns, search, filters and icon-labeled collapsible categories. Mixed-client

@@ -4,7 +4,7 @@ import type { SetupComparison, SetupSourceItem, Side } from '@/api/types';
 import { Disclosure } from '@/components/controls';
 import { InventoryCoverage, SourceDetails, setupInspectHref, setupLabel } from '@/components/setup-inventory';
 import { ProfileIdentity, SetupComparisonWorkspace, SetupInspectorSides, SetupReadingCoverage,
-  setupSides as sides, type SetupProfiles, type SetupResultGroup, type SetupResultRow } from '@/components/setup-comparison-layout';
+  setupSides as sides, type SetupProfiles, type SetupResultFocus, type SetupResultGroup, type SetupResultRow } from '@/components/setup-comparison-layout';
 
 type Inventories = NonNullable<SetupComparison['separate']>;
 type SkillSources = Record<Side, SetupSourceItem[]>;
@@ -89,10 +89,10 @@ export function SetupComparisonCoverage({ inventories, profiles, readAt, repo }:
   </SetupReadingCoverage>;
 }
 
-export function SetupComparisonInventory({ inventories, profiles, onSwap }: {
-  inventories: Inventories; profiles: SetupProfiles; onSwap: () => void;
+export function SetupComparisonInventory({ inventories, profiles, onSwap, focus }: {
+  inventories: Inventories; profiles: SetupProfiles; onSwap: () => void; focus?: SetupResultFocus;
 }) {
-  return <SetupComparisonWorkspace profiles={profiles} groups={inventoryGroups(inventories, profiles)} filters={filters} onSwap={onSwap}
+  return <SetupComparisonWorkspace profiles={profiles} groups={inventoryGroups(inventories, profiles)} filters={filters} onSwap={onSwap} focus={focus}
     inspect={row => ({
       summary: <div className="text-ui">{row.result}</div>,
       evidence: <>
@@ -101,10 +101,10 @@ export function SetupComparisonInventory({ inventories, profiles, onSwap }: {
         <section className="setup-compare-inspector-side" aria-label="Source locations">
           <h3 className="text-ui font-semibold">Source locations</h3>
           {row.kind === 'skill' ? sides.map(side => <div key={side} className="flex flex-col gap-2">
-            <h4 className="hint font-semibold">{profiles[side].name}</h4>
+            <h4 className="hint font-semibold">{setupLabel(profiles[side])}</h4>
             {row.sources[side].length ? row.sources[side].map(item => <InspectorSource key={item.id} item={item} />) : <p className="hint">Not observed</p>}
           </div>) : <div className="flex flex-col gap-2">
-            <h4 className="hint font-semibold">{profiles[row.side].name}</h4><InspectorSource item={row.item} />
+            <h4 className="hint font-semibold">{setupLabel(profiles[row.side])}</h4><InspectorSource item={row.item} />
           </div>}
         </section>
       </>,

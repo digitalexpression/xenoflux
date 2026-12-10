@@ -16,7 +16,9 @@ import { createDesktopRuntime } from '../src/desktop-runtime.js';
 import { createDesktopInstanceRuntime } from '../src/desktop-instance-runtime.js';
 import { createCodexDesktopSurface } from '../src/desktop-surface.js';
 import { assertNoConcurrentDesktops } from '../src/desktop-instance-guard.js';
-import { acquireProfileParticipant, readProfileOwners, releaseProfileParticipant } from '../src/profile-reservations.js';
+import { acquireNativeParticipant, acquireProfileParticipant, readProfileOwners, releaseProfileParticipant } from '../src/profile-reservations.js';
+import { nativeRootIdentity } from '../src/native-participants.js';
+import { recoverProfileRun } from '../src/profile-recovery.js';
 import { installationCommand, restoreHomeLogs } from '../src/installation-command.js';
 import { desktopInstancePlan, openDesktopInstance, prepareDesktopInstance, focusDesktopInstance, closeDesktopInstance,
   recoverDesktopInstance, listDesktopInstances, reconcileDesktopInstance, withProfileOperation } from '../src/desktop-instances.js';
@@ -225,6 +227,48 @@ function namedPair(f, name = 'A') {
       return { exitCode: 0, shutdown: { groupTerminated: true } };
     } }).finally(() => ready.resolve()) };
 }
+
+test('recovering a shared account check preserves the exact running Desktop and requires idle scratch', async t => {
+  const f = await fixture(t);
+  const opened = await f.surface.open('A');
+  const journal = statePath(f, opened.profileId);
+  const desktopState = await readFile(journal, 'utf8');
+  const { owner: desktop, plan } = JSON.parse(desktopState);
+  const { root, home } = f.homes.A;
+  const ownerPath = join(root, '.run-lock', 'owner.json');
+  const desktopLock = JSON.parse(await readFile(ownerPath, 'utf8'));
+  const cwd = await mkdtemp(join(f.root, 'xfx-codex-account-'));
+  const account = { kind: 'native-account-status', runId: randomUUID(), pid: 43210,
+    profileId: opened.profileId, storePath: f.store.directory, host: hostname(),
+    binding: { home, root, cwd, environmentId: plan.environmentId, executable: join(f.root, 'codex'),
+      roots: await nativeRootIdentity(root, home) } };
+  await withProfileOperation(f.store, opened.profileId, f.options, () => acquireNativeParticipant(root, account, desktop));
+  const both = [desktop, account];
+  await assert.rejects(closeDesktopInstance(f.store, 'A', f.options), /Codex account check/);
+  assert.equal(f.calls.some(call => call.operation === 'close'), false);
+
+  let busy = true;
+  const idle = f.runtime.assertResourcesIdle;
+  f.runtime.assertResourcesIdle = async (paths, options) => {
+    if (paths.includes(cwd)) {
+      assert.deepEqual(paths, [cwd]);
+      assert.equal(options?.allowedProcesses, undefined);
+      if (busy) throw new Error('Probe is still using its scratch directory');
+    } else {
+      assert.ok(paths.includes(home));
+      assert.ok(options.allowedProcesses.some(row => row.pid === opened.main.pid));
+    }
+    return idle(paths, options);
+  };
+  const recover = () => recoverProfileRun(f.store, 'A', { apply: true, lockPath: f.options.lockPath,
+    runtime: { async assertExternal() {} }, instanceRuntime: f.runtime, isAlive: () => false });
+  await assert.rejects(recover(), /still using its scratch directory/);
+  assert.deepEqual(await readProfileOwners(root), both);
+  busy = false;
+  assert.equal((await recover()).status, 'recovered');
+  assert.deepEqual(JSON.parse(await readFile(ownerPath, 'utf8')), desktopLock);
+  assert.equal(await readFile(journal, 'utf8'), desktopState);
+});
 
 for (const first of ['CLI', 'Desktop']) for (const closeFirst of ['CLI', 'Desktop']) {
   test(`${first} first shares the same named home and closing ${closeFirst} preserves its running peer`, async t => {

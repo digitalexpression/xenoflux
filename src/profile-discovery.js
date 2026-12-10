@@ -7,7 +7,7 @@ import { PROFILE_CLIENT_NAMES } from './managed-native-profile.js';
 import { discoverCodexExecutable } from './launcher.js';
 import { claudeEnvironment, discoverClaudeExecutable } from './claude-profile.js';
 import { assertCopilotEnvironment, inspectCopilotExecutable, resolveCopilotExecutable } from './copilot-profile.js';
-import { DEFAULT_APP_PATHS, inspectDesktopApp } from './desktop-runtime.js';
+import { DEFAULT_APP_PATHS, inspectInstalledDesktopApp } from './desktop-runtime.js';
 import { STOCK_DESKTOP_APPS } from './stock-desktop-apps.js';
 
 const STOCK = { codex: '.codex', 'claude-code': '.claude', copilot: '.copilot' };
@@ -31,8 +31,8 @@ async function folder(path, privateOnly = false) {
 
 /** Bounded metadata observations only. Operational planners retain admission. */
 export async function discoverProfiles({ store, profilesBase, defaultUserHome, terminalEnvironment,
-  stockApps, inspectDesktop = inspectDesktopApp, desktopLocations = DEFAULT_APP_PATHS,
-  stockLocations = stockApps.locations ?? Object.values(STOCK_DESKTOP_APPS).map(app => app.path) }) {
+  stockApps, inspectDesktop = inspectInstalledDesktopApp, desktopLocations = DEFAULT_APP_PATHS,
+  stockLocations = stockApps.locations ?? Object.values(STOCK_DESKTOP_APPS).map(app => app.path), fresh = false }) {
   const scope = ['Selected terminal PATH (absolute entries only)',
     `Codex Desktop: ${desktopLocations.join(' and ')}`,
     `Stock apps: ${stockLocations.join(' and ')}`,
@@ -72,13 +72,13 @@ export async function discoverProfiles({ store, profilesBase, defaultUserHome, t
   await Promise.all([
     (async () => {
       try {
-        const app = await inspectDesktop();
+        const app = await inspectDesktop({ fresh });
         clients[0].desktop = { kind: 'found', label: 'Found', location: app.appPath, version: app.version ?? null, identity: identity(app) };
       } catch (error) { clients[0].desktop = unavailable(`Codex Desktop inspection could not confirm an app (${error.code ?? 'inspection failed'}).`); }
     })(),
     (async () => {
       try {
-        const result = await stockApps.list();
+        const result = await stockApps.list({ fresh });
         const apps = Array.isArray(result) ? result : result.apps;
         for (const row of clients.slice(1)) {
           const app = apps?.find(app => app.client === (row.client === 'claude-code' ? 'claude' : row.client));
@@ -240,12 +240,12 @@ export function createProfileDiscovery({ now = Date.now, maxAgeMs = 30000, ...op
     if (!fresh && cached && cached.key === fingerprint.key && now() - cached.at < Math.min(maxAgeMs, 30000))
       return { ...cached.value, discovery: { ...cached.value.discovery, checkedAt: new Date(now()).toISOString() } };
     let rawApps, appsError;
-    const stockApps = { list: async () => {
-      try { rawApps = await options.stockApps.list(); }
+    const stockApps = { list: async input => {
+      try { rawApps = await options.stockApps.list(input); }
       catch (error) { appsError = error; throw error; }
       return rawApps;
     } };
-    const discovery = await discoverProfiles({ ...options, stockApps,
+    const discovery = await discoverProfiles({ ...options, stockApps, fresh,
       stockLocations: options.stockLocations ?? options.stockApps.locations ?? Object.values(STOCK_DESKTOP_APPS).map(app => app.path) });
     discovery.checkedAt = new Date(now()).toISOString();
     discovery.limits.push(...fingerprint.limits);

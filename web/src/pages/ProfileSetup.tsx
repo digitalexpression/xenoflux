@@ -57,7 +57,10 @@ function Inspection({ selection, repo }: { selection: SetupSelection; repo: stri
     {info?.mode === 'demo' ? <SimulatedNote /> : null}
     {inspection.error ? <>{data ? <p className="hint">Previous read shown. Refresh failed; these observations have not been updated.</p> : null}<LoadError error={inspection.error} onRetry={inspection.reload} /></> : null}
     {inspection.loading && !data ? <Loading label="Reading setup sources…" /> : null}
-    {data ? <SetupInventoryBrowser inventory={data.inventory} /> : null}
+    {data ? <SetupInventoryBrowser inventory={data.inventory} repository={Boolean(data.project)}
+      compareHref={(item, group) => `/compare/setups?${new URLSearchParams({
+        ...setupParams(selection, undefined, repo), item: item.name, group, scope: item.scope,
+      })}`} /> : null}
     <Dialog open={changing} onOpenChange={setChanging}>
       {changing ? <DialogContent title="Change setup">
         <form className="flex flex-col gap-4" onSubmit={event => {

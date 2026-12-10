@@ -6,9 +6,11 @@ import { isAbsolute, join, relative, sep } from 'node:path';
 import { acquire, exists, globalLock, privateDirectory, readJSON, record, release } from './metadata.js';
 
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const absolute = value => typeof value === 'string' && isAbsolute(value) && !/[\x00-\x1f\x7f]/.test(value);
 const taskKinds = new Set(['audit-experiment', 'review-task', 'catalog-probe']);
 const uuid = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/i;
-const memberKinds = new Set([...taskKinds, 'desktop-instance', 'interactive-cli', 'claude-desktop', 'copilot-desktop']);
+const memberKinds = new Set([...taskKinds, 'desktop-instance', 'interactive-cli', 'claude-desktop', 'copilot-desktop',
+  'native-account-status']);
 const validMember = owner => memberKinds.has(owner?.kind) && typeof owner.profileId === 'string'
   && typeof owner.storePath === 'string' && owner.storePath.startsWith('/')
   && uuid.test(owner.runId ?? '');
@@ -18,10 +20,14 @@ export const isNativeCliParticipant = (owner, client) => validMember(owner) && o
   && Number.isSafeInteger(owner.pid) && owner.pid > 0 && typeof owner.host === 'string';
 
 export const isCodexCliParticipant = owner => isNativeCliParticipant(owner, 'codex');
+export const isCodexAccountCheckParticipant = owner => validMember(owner) && owner.kind === 'native-account-status'
+  && uuid.test(owner.profileId) && uuid.test(owner.binding?.environmentId ?? '')
+  && [owner.binding.executable, owner.binding.cwd, owner.binding.root, owner.binding.home].every(absolute)
+  && Number.isSafeInteger(owner.pid) && owner.pid > 0 && typeof owner.host === 'string';
 export const managedDesktopKind = client => client === 'claude-code' ? 'claude-desktop' : client === 'copilot' ? 'copilot-desktop' : undefined;
 const managedCli = owner => Boolean(managedDesktopKind(owner?.client)) && isNativeCliParticipant(owner, owner.client);
 
-const nativePair = (a, b) => validMember(b) && (isCodexCliParticipant(a) && b.kind === 'desktop-instance'
+const nativePair = (a, b) => validMember(b) && ((isCodexCliParticipant(a) || isCodexAccountCheckParticipant(a)) && b.kind === 'desktop-instance'
   || managedCli(a) && b.kind === managedDesktopKind(a.client) && b.schemaVersion === 1)
   && a.profileId === b.profileId && a.storePath === b.storePath && a.host === b.host && a.runId !== b.runId;
 
@@ -32,6 +38,9 @@ export function profileOwners(value) {
       || owners.some(owner => !validMember(owner)) || new Set(owners.map(owner => owner.runId)).size !== owners.length)
       throw new Error('Invalid execution participant set; preserving it');
     const native = owners.filter(owner => !taskKinds.has(owner.kind));
+    if (native.some(owner => owner.kind === 'native-account-status')
+      && (owners.length !== 2 || !native.some(isCodexAccountCheckParticipant) || !native.some(owner => owner.kind === 'desktop-instance')))
+      throw new Error('Invalid account check participant set; preserving it');
     if (native.length > 2 || native.length === 2 && !(nativePair(native[0], native[1]) || nativePair(native[1], native[0]))
       || native.some(owner => owner.kind === 'interactive-cli' && !isCodexCliParticipant(owner) && !managedCli(owner)))
       throw new Error('Invalid native participant set; preserving it');
@@ -69,7 +78,7 @@ export async function acquireProfileParticipant(root, owner, verifiedNativeOwner
     return acquire(path, owner, true);
   }
   const owners = await readProfileOwners(root);
-  if (owners.some(current => !validMember(current)
+  if (owners.some(current => !validMember(current) || current.kind === 'native-account-status'
     || (!taskKinds.has(current.kind) ? !native.some(peer => equal(current, peer)) || (current.home !== undefined && current.home !== owner.home)
       : current.home !== owner.home || current.membershipVersion !== 1 && current.kind !== 'review-task'))
     || native.some(peer => !owners.some(current => equal(current, peer))))
@@ -81,11 +90,12 @@ export async function acquireProfileParticipant(root, owner, verifiedNativeOwner
 /** Record a native lease only against the exact peer validated under the operation guard. */
 export async function acquireNativeParticipant(root, owner, peer) {
   const path = join(root, '.run-lock');
-  if (!validMember(owner) || !(isCodexCliParticipant(owner) || managedCli(owner) || ['desktop-instance', 'claude-desktop', 'copilot-desktop'].includes(owner.kind)))
+  if (!validMember(owner) || !(isCodexCliParticipant(owner) || managedCli(owner) || peer && isCodexAccountCheckParticipant(owner)
+    || ['desktop-instance', 'claude-desktop', 'copilot-desktop'].includes(owner.kind)))
     throw new Error('Invalid native participant');
   if (!peer) return acquire(path, owner, true);
   const owners = await readProfileOwners(root);
-  if (owners.length !== 1 || !equal(owners[0], peer)
+  if (owners.length !== 1 || peer.kind === 'native-account-status' || !equal(owners[0], peer)
     || !(nativePair(owner, peer) || nativePair(peer, owner)))
     throw new Error('Profile has an exclusive or unverified reservation');
   await writeOwners(path, [...owners, owner]);

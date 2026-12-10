@@ -101,7 +101,7 @@ export function uiRoutes(provider) {
     route('GET', '/api/overview', call('overview', () => ({}))),
     route('GET', '/api/discovery', call('discovery', ({ query }) => ({ fresh: query.get('fresh') === '1' }))),
     route('GET', '/api/profiles', call('profiles', () => ({}))),
-    route('POST', '/api/profiles/refresh', call('refreshProfiles', () => ({})), { bodyLimit: 2048 }),
+    route('POST', '/api/profiles/refresh', call('refreshProfiles', ({ body }) => ({ background: body.background === true })), { bodyLimit: 2048 }),
     route('GET', '/api/setups/options', call('setupChoices', () => ({}))),
     route('GET', '/api/profiles/:name/setup', call('profileSetup', ({ params, query }) => ({ ...q({ query }), name: params.name }))),
     route('POST', '/api/profiles/:name/clients', call('clientAction', ({ params, body }) => ({ ...body, name: params.name }))),

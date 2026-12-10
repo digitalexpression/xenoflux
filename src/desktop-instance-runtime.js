@@ -7,7 +7,7 @@ import { userInfo as nodeUserInfo } from 'node:os';
 import { lstat as nodeLstat, realpath as nodeRealpath } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { installedProcessHelper } from './profile-launcher.js';
-import { DESKTOP_APP, inspectDesktopApp, sameDesktopApp } from './desktop-runtime.js';
+import { DESKTOP_APP, inspectDesktopApp, inspectInstalledDesktopApp, sameDesktopApp } from './desktop-runtime.js';
 
 const execFileDefault = promisify(nodeExecFile);
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -117,8 +117,11 @@ export function createDesktopInstanceRuntime({
     return ownership.get(key);
   };
 
-  async function inspectApp() {
-    app = inspectAppInjected ? await inspectAppInjected() : await inspectDesktopApp({ execFile, timeoutMs: systemTimeoutMs });
+  // `cached` is for display reads; operations always verify the bundle again.
+  async function inspectApp({ cached = false } = {}) {
+    app = inspectAppInjected ? await inspectAppInjected()
+      : cached && execFile === execFileDefault && systemTimeoutMs === 5000 ? await inspectInstalledDesktopApp()
+        : await inspectDesktopApp({ execFile, timeoutMs: systemTimeoutMs });
     if (!app || app.bundleId !== DESKTOP_APP.bundleId || app.executable !== DESKTOP_APP.executable && !app.executable.startsWith(`${app.appPath}/Contents/MacOS/`))
       throw fail('APP_IDENTITY_MISMATCH');
     return app;
@@ -375,11 +378,11 @@ export function createDesktopInstanceRuntime({
     for (const row of tree) if (absoluteCanonical(row.executable)) owned.set(row.pid, row);
     return { status: 'running', ...(escaped.length ? { orphaned: true } : {}), processes };
   }
-  async function assertResourcesIdle(paths, { allowedProcesses = [], profileHome } = {}) {
+  async function assertResourcesIdle(paths, { allowedProcesses = [], profileHome, requiredHolderPath } = {}, displayScan) {
     validateRows(allowedProcesses);
     if (!Array.isArray(paths) || paths.some(path => typeof path !== 'string' || !path.startsWith('/') || /[\x00-\x1f\x7f]/.test(path) || resolve(path) !== path))
       throw fail('INVALID_RESOURCE_PATHS');
-    if (profileHome !== undefined && (!absoluteCanonical(profileHome) || !paths.includes(profileHome)))
+    if ([profileHome, requiredHolderPath].some(path => path !== undefined && (!absoluteCanonical(path) || !paths.includes(path))))
       throw fail('INVALID_RESOURCE_PATHS');
     const present = [];
     for (const path of new Set(paths)) {
@@ -393,17 +396,26 @@ export function createDesktopInstanceRuntime({
       present.push({ path, directory: stat.isDirectory?.() === true });
     }
     const holders = new Set(), partialPaths = [], cacheExecutables = [];
-    let directoryResult;
-    for (const item of present) {
+    // A full scan repeats the same shared libraries across processes. Resolve
+    // each reported absolute name once; an unresolvable name is compared as reported.
+    const canonicalNames = displayScan?.canonicalNames ?? new Map();
+    const canonicalName = value => {
+      if (!canonicalNames.has(value)) canonicalNames.set(value, realpath(value).catch(() => value));
+      return canonicalNames.get(value);
+    };
+    let hasRequiredHolder = false;
+    const fullScan = present.find(item => item.directory);
+    const scans = fullScan ? [{ item: fullScan, targets: present }] : present.map(item => ({ item, targets: [item] }));
+    for (const { item, targets } of scans) {
       let result;
       // +D can exit 1 for unused expanded paths. A complete same-user scan
       // lets us distinguish passive cache references without accepting partial evidence.
       const args = ['-nP', '-Fpcunt', '-u', String(uid), ...(item.directory ? [] : ['-a', '--', item.path])];
       try {
-        result = item.directory && directoryResult ? directoryResult : await execFile('/usr/sbin/lsof', args, {
+        const scan = () => execFile('/usr/sbin/lsof', args, {
           cwd: '/', encoding: 'utf8', timeout: systemTimeoutMs, maxBuffer: 4 * 1024 * 1024,
           env: { PATH: '/usr/bin:/bin:/usr/sbin:/sbin', LC_ALL: 'C' } });
-        if (item.directory) directoryResult = result;
+        result = await (item.directory && displayScan ? displayScan.output ??= scan() : scan());
       } catch (e) {
         if (item.directory) throw resourceInspectionFailure('lsof', item.path, safeResourceErrorReason(e));
         if (e.code === 1 && e.stdout === '' && e.stderr === '') continue;
@@ -426,7 +438,13 @@ export function createDesktopInstanceRuntime({
           throw resourceInspectionFailure('lsof fields', item.path, `PID ${currentPidSeen} missing ${missing.join(', ')}`);
         }
       };
-      for (const line of result.stdout.split('\n')) {
+      const readLines = () => {
+        const lines = result.stdout.split('\n');
+        for (const line of lines) if (line.startsWith('n/')) canonicalName(line.slice(1));
+        return lines;
+      };
+      const lines = item.directory && displayScan ? displayScan.lines ??= readLines() : readLines();
+      for (const line of lines) {
         if (!line) continue;
         const field = line[0], value = line.slice(1);
         if (field === 'p') {
@@ -457,23 +475,26 @@ export function createDesktopInstanceRuntime({
           sawName = true;
           const fileDescriptor = descriptor;
           descriptor = undefined;
-          let observed = value;
-          if (value.startsWith('/')) {
-            try { observed = await realpath(value); } catch { /* compare the reported absolute path below */ }
+          const observed = value.startsWith('/') ? await canonicalName(value) : value;
+          for (const target of targets) {
+            if (observed !== target.path && !(target.directory && observed.startsWith(`${target.path}/`))) continue;
+            const cache = target.path === profileHome ? `${profileHome}/plugins/cache/` : undefined;
+            const inCache = cache && value.startsWith(cache) && observed.startsWith(cache);
+            if (inCache && fileDescriptor === 'cwd') continue;
+            if (inCache && fileDescriptor === 'txt') cacheExecutables.push({ pid: currentPidSeen, path: observed });
+            else {
+              holders.add(currentPidSeen);
+              hasRequiredHolder ||= target.path === requiredHolderPath;
+            }
           }
-          const within = item.directory ? observed === item.path || observed.startsWith(`${item.path}/`) : observed === item.path;
-          if (!within) continue;
-          const cache = profileHome && item.path === profileHome ? `${profileHome}/plugins/cache/` : undefined;
-          const inCache = cache && value.startsWith(cache) && observed.startsWith(cache);
-          if (inCache && fileDescriptor === 'cwd') continue;
-          if (inCache && fileDescriptor === 'txt') cacheExecutables.push({ pid: currentPidSeen, path: observed });
-          else holders.add(currentPidSeen);
         }
       }
       finishProcess();
     }
     const assertComplete = () => {
       if (partialPaths.length) throw resourceInspectionFailure('lsof', partialPaths.join(', '), 'exit status 1 with incomplete resource evidence');
+      if (requiredHolderPath !== undefined && !hasRequiredHolder)
+        throw Object.assign(new Error('The selected Codex storage holder is not verified.'), { code: 'CODEX_HOLDER_UNVERIFIED' });
     };
     if (!holders.size && !cacheExecutables.length) { assertComplete(); return { idle: true, processes: [] }; }
     const rows = await snapshot();
@@ -500,6 +521,11 @@ export function createDesktopInstanceRuntime({
     }
     assertComplete();
     return { idle: true, processes };
+  }
+  function createDisplayResourceInspector() {
+    // Reuse a single same-user snapshot only while building one inventory response.
+    const scan = { canonicalNames: new Map() };
+    return paths => assertResourcesIdle(paths, undefined, scan);
   }
   async function control(flag, main, helperExecutable) {
     const rows = await snapshot(); validateTarget(rows, main);
@@ -593,5 +619,6 @@ export function createDesktopInstanceRuntime({
     // a quitting process's argv. That fallback label is never a control target.
     throw fail('DESKTOP_CLOSE_TIMEOUT', remaining.map(row => awaitingExit(row, owned.get(row.pid)) ? owned.get(row.pid) : row));
   }
-  return { inspectApp, readBootTime, snapshot, canonicalProcess, open, observe, focus, close, assertResourcesIdle };
+  return { inspectApp, readBootTime, snapshot, canonicalProcess, open, observe, focus, close, assertResourcesIdle,
+    createDisplayResourceInspector };
 }

@@ -27,6 +27,7 @@ test('Claude rejects account status reported for a different profile directory',
 
 test('Codex reads the account with no token refresh or model call', async t => {
   const fake = await executable(t, `
+    import { spawn } from 'node:child_process';
     import { createInterface } from 'node:readline';
     if (process.argv.slice(2).join(' ') !== 'app-server') process.exit(1);
     const input = createInterface({ input: process.stdin });
@@ -42,13 +43,17 @@ test('Codex reads the account with no token refresh or model call', async t => {
       step++;
     }
     if (step !== 3) process.exit(3);
+    if (process.env.TEST_NATIVE_HELPER)
+      spawn(process.execPath, ['-e', 'setTimeout(() => {}, 400)'], { stdio: 'ignore' }).unref();
   `);
-  const check = account => probeCodexAccount(options(fake, { env: { PATH: '/usr/bin:/bin', TEST_ACCOUNT: JSON.stringify(account) } }));
+  const check = (account, helper = '') => probeCodexAccount(options(fake, { env: { PATH: '/usr/bin:/bin',
+    TEST_ACCOUNT: JSON.stringify(account), TEST_NATIVE_HELPER: helper } }));
   assert.deepEqual(await check({ type: 'chatgpt', email: 'case@example.test', privateToken: 'credential' }),
     { state: 'signed-in', accountLabel: 'case@example.test' });
   assert.deepEqual(await check({ type: 'chatgpt', email: 'first@example.test\nsecond@example.test' }), { state: 'signed-in' });
   assert.deepEqual(await check({ type: 'apiKey', privateToken: 'credential' }), { state: 'signed-in', accountLabel: 'API key' });
   assert.deepEqual(await check(null), { state: 'signed-out' });
+  assert.deepEqual(await check({ type: 'chatgpt' }, '1'), { state: 'signed-in' });
 });
 
 test('Codex account probing refuses native requests and joins its subprocess', async t => {

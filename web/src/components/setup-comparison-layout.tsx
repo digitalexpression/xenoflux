@@ -95,13 +95,17 @@ function subscribeToWidth(update: () => void) {
   return () => query.removeEventListener('change', update);
 }
 
-export function SetupComparisonWorkspace<Row extends SetupResultRow>({ profiles, groups, filters, onSwap, inspect, notice }: {
+export type SetupResultFocus = { name: string; group: string; scope: string };
+
+export function SetupComparisonWorkspace<Row extends SetupResultRow>({ profiles, groups, filters, onSwap, inspect, notice, focus }: {
   profiles: SetupProfiles; groups: SetupResultGroup<Row>[]; filters: { value: string; label: string }[];
-  onSwap: () => void; inspect: (row: Row) => Detail; notice?: ReactNode;
+  onSwap: () => void; inspect: (row: Row) => Detail; notice?: ReactNode; focus?: SetupResultFocus;
 }) {
-  const [filter, setFilter] = useState('all');
-  const [query, setQuery] = useState('');
-  const [selected, setSelected] = useState<string>();
+  const exact = focus ? groups.find(group => group.id === focus.group)?.rows.filter(row => row.name === focus.name) : undefined;
+  const focused = exact?.find(row => row.scope === focus?.scope) ?? exact?.[0];
+  const [filter, setFilter] = useState(focused?.filter === 'matches' ? 'matches' : 'all');
+  const [query, setQuery] = useState(focus?.name ?? '');
+  const [selected, setSelected] = useState(focused?.id);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
   const [sheetOpen, setSheetOpen] = useState(false);
   const narrow = useSyncExternalStore(subscribeToWidth, () => window.matchMedia(narrowQuery).matches);

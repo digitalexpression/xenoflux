@@ -15,20 +15,22 @@ async function fixture(t, client = 'claude') {
   if (client === 'copilot') info.CFBundleURLTypes = [{ CFBundleURLSchemes: ['ghapp'] }];
   await writeFile(infoPath, JSON.stringify(info)); await writeFile(executable, 'fixture signed executable', { mode: 0o700 });
   const calls = [];
-  let badSignature = false, team = client === 'claude' ? 'Q6L2SF6YDW' : 'VEKTX9H2N7';
+  let badSignature = false, duringVerify, team = client === 'claude' ? 'Q6L2SF6YDW' : 'VEKTX9H2N7';
   const execFile = async (command, args, options) => {
     assert.equal(options.timeout, 15000);
     calls.push({ command, args });
     if (command === '/usr/bin/plutil') return { stdout: await readFile(args.at(-1), 'utf8'), stderr: '' };
     if (command === '/usr/bin/codesign') {
       if (badSignature) throw new Error('bad signature');
+      if (args[0] === '--verify') await duringVerify?.();
       return { stdout: '', stderr: `Identifier=${info.CFBundleIdentifier}\nTeamIdentifier=${team}\nCDHash=fixture-code-directory-hash\n` };
     }
     assert.equal(command, '/usr/bin/open');
     return { stdout: '', stderr: '' };
   };
   const service = createStockDesktopApps({ execFile, appPaths: { claude: client === 'claude' ? path : join(root, 'Missing.app'), copilot: client === 'copilot' ? path : join(root, 'Missing.app') } });
-  return { service, path, executable, info, infoPath, calls, setBadSignature: value => { badSignature = value; }, setTeam: value => { team = value; } };
+  return { service, path, executable, info, infoPath, calls, setBadSignature: value => { badSignature = value; },
+    setTeam: value => { team = value; }, setDuringVerify: value => { duringVerify = value; } };
 }
 
 test('listing reports exact signed installed identity without opening or mutating an app', async t => {
@@ -75,6 +77,12 @@ test('bad signatures, wrong bundle IDs and unsigned identities are unavailable a
     await assert.rejects(f.service.open({ client: 'claude', appKey: app.appKey }), /changed or is unavailable/);
     assert.equal(f.calls.some(call => call.command === '/usr/bin/open'), false);
   });
+});
+
+test('the executable that was hashed must still be installed after signature verification', async t => {
+  const f = await fixture(t);
+  f.setDuringVerify(() => writeFile(f.executable, 'changed signed executable'));
+  assert.equal((await f.service.list())[0].status, 'unavailable');
 });
 
 test('unknown clients and missing identities cannot fall back to searching app names', async t => {

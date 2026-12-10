@@ -22,6 +22,7 @@ async function createDialog(page, name) {
 
 test('Profiles checks available CLI accounts on visits and after changes to native findings', async ({ page }) => {
   const checks = [];
+  let foregroundReads = 0;
   const profiles = [
     { name: 'codex-work', client: 'codex', signIn: 'Sign-in saved', accountCheck: true },
     { name: 'claude-work', client: 'claude-code', signIn: 'Sign-in not checked' },
@@ -34,6 +35,7 @@ test('Profiles checks available CLI accounts on visits and after changes to nati
   let claudeDesktop = 'available';
   await page.route('**/api/profiles/refresh', route => {
     expect(route.request().method()).toBe('POST');
+    if (!route.request().postDataJSON().background) foregroundReads++;
     if (claudeDesktop === 'stopped') claudeDesktop = 'available';
     return route.fulfill({ json: {
       profiles: profiles.map(profile => {
@@ -47,6 +49,7 @@ test('Profiles checks available CLI accounts on visits and after changes to nati
           clientActions: claudeRunning ? [] : [
             { id: 'open-terminal', label: 'Open in Terminal' },
             ...(claude ? [{ id: 'open-desktop', label: 'Open Claude Desktop' }] : []),
+            ...(profile.signInAction ? [profile.signInAction] : []),
           ],
         };
       }), notes: [], simulated: false,
@@ -63,10 +66,16 @@ test('Profiles checks available CLI accounts on visits and after changes to nati
     }
     const profile = profiles.find(profile => profile.name === name && profile.client === client);
     if (client !== 'codex') profile.signIn = result;
-    delete profile.accountFinding;
+    const state = result === 'Signed in' ? 'signed-in' : 'signed-out';
+    profile.accountFinding = { state, lastChecked: false };
     const label = profile.isDefault ? `stock-${client}` : { codex: 'codex@example.test', 'claude-code': 'claude@example.test', copilot: 'copilot-work' }[client];
     profile.account = result === 'Signed in' ? { label, lastChecked: false } : undefined;
-    return route.fulfill({ json: {} });
+    const signInAction = client === 'codex' ? undefined : (!profile.isDefault && state === 'signed-out'
+      ? { id: 'signin', label: client === 'copilot' ? 'Sign in with GitHub' : 'Sign in' } : null);
+    profile.signInAction = signInAction;
+    return route.fulfill({ json: { state, accountUpdate: {
+      account: profile.account ?? null, accountFinding: profile.accountFinding, signIn: profile.signIn, signInAction,
+    } } });
   });
 
   const claude = page.getByRole('article', { name: 'claude-work' });
@@ -79,6 +88,7 @@ test('Profiles checks available CLI accounts on visits and after changes to nati
   await expect(copilot.getByRole('group', { name: 'CLI', exact: true }).getByText('copilot-work', { exact: true })).toBeVisible();
   await expect(page.getByRole('article', { name: 'Default', exact: true }).getByText('stock-claude-code', { exact: true })).toBeVisible();
   await expect(page.getByRole('article', { name: 'Default', exact: true }).getByText('stock-copilot', { exact: true })).toBeVisible();
+  expect(foregroundReads).toBe(1);
   await expect(page.getByRole('button', { name: /^Check sign-in for / })).toHaveCount(0);
   const desktopSignInHint = /Quit all other Claude Desktop instances before signing in to this profile.*open regular Claude Desktop first, then reopen this profile/;
   const claudeDesktopAction = claude.getByRole('button', { name: 'Open Claude Desktop for claude-work' });
@@ -105,7 +115,7 @@ test('Profiles checks available CLI accounts on visits and after changes to nati
   claudeDesktop = 'running';
   const refreshed = page.waitForResponse(response => new URL(response.url()).pathname === '/api/profiles/refresh');
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
-  await refreshed;
+  expect((await refreshed).request().postDataJSON()).toEqual({ background: true });
   await expect(claude.getByRole('group', { name: 'Desktop', exact: true }).getByText('Open', { exact: true })).toBeVisible();
   inspector = await inspect(page, 'claude-work');
   await expect(inspector.getByText('Desktop is open for this profile.')).toBeVisible();
@@ -138,12 +148,14 @@ test('Profiles checks available CLI accounts on visits and after changes to nati
   claudeDesktop = 'available';
   result = 'Signed out';
   await page.reload();
-  await expect(claude.getByText('Signed out', { exact: true })).toBeVisible();
-  await expect(copilot.getByText('Signed out', { exact: true })).toBeVisible();
-  await expect(page.getByRole('article', { name: 'Default', exact: true }).getByText('Signed out', { exact: true })).toHaveCount(2);
+  await expect(claude.getByText('Sign in required', { exact: true })).toBeVisible();
+  await expect(copilot.getByText('Sign in required', { exact: true })).toBeVisible();
+  await expect(page.getByRole('article', { name: 'Default', exact: true }).getByText('Sign in required', { exact: true })).toHaveCount(2);
+  await expect(copilot.getByRole('button', { name: 'Sign in with GitHub for copilot-work' })).toBeVisible();
   await expect(page.getByText('codex@example.test', { exact: false })).toHaveCount(0);
   await expect(claude.getByText('claude@example.test', { exact: false })).toHaveCount(0);
   expect(checks).toEqual([...available, expired, invalidated, ...available]);
+  expect(foregroundReads).toBe(2);
 });
 
 async function chooseSourceAndPreview(page, name, source = 'baseline') {
