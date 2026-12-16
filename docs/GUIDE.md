@@ -189,14 +189,36 @@ are listed. **Reading limits** shows what the current read covered. **Refresh
 setup** rereads the selected scope. Invalid repository paths show an error.
 
 Choose **Compare with…** to select another profile from the same or a different
-vendor. Setup comparisons use side-by-side columns, search and collapsible
-categories. **Compare this item…** in the Inspector starts the comparison with
+vendor. On the **Connection map**, choose either profile name to change it,
+or switch between **Same vendor** and **Across vendors**. The numbers at the
+ends of a category count observed entries on each side. The middle describes
+the comparison results. Several entries can contribute to one result.
+Choose a category for highlights, then **See results** for the full list.
+**Compare this item…** in the Inspector starts the comparison with
 that item in search. Use **Reading limits**, **Change profiles**, or **Refresh
 setups** from the comparison toolbar.
-Same-vendor comparisons retain **Same**, **Different**, **Could not compare**
-and **Not applicable** within the sources read. Choose a row to see its full
-content diff, source evidence and available copy actions. In different-vendor
-comparisons, each exact skill name gets a row with source counts for both profiles.
+
+For profiles from the same vendor, the overview separates items with different
+values or files from items found in only one profile. Choose **Different** to
+see those items. **Same** covers only what Xenoflux could read. Choose **Could
+not compare** to see what prevented a comparison. Use **Not applicable**
+when available to find items outside the comparison.
+
+Search by category, scope, or item name. For some settings, you can also search
+by a plain-language label such as “Reasoning effort” for `model_reasoning_effort`.
+The counts update as you type. Select a row to see the values, available file
+differences, sources, and copy actions. On wide screens, use **Widen inspector**
+for long values or **Previous item** and **Next item** to step through the results.
+
+**Walk me through it** steps through examples. Switch between **Guided**,
+**Detailed** and **Expert** without losing the selection. **Impact first**
+puts settings such as permission requests and model choices near the top.
+Use **Sources** to step through recorded changes. **Where can this come from?**
+shows possible sources without assuming which rule won. **Compare pasted text**
+accepts two excerpts of up to 500 lines and 30,000 characters each. Closing
+the text comparison clears them.
+
+For different vendors, each exact skill name gets a row with source counts for both profiles.
 Use **Name matches** to see names observed in both profiles or **One side observed**
 to focus on items observed on one side. **Not observed** describes the available read.
 The inspector stays beside the results as you scroll. On narrow screens, selecting
@@ -204,6 +226,19 @@ a row opens the inspector in a bottom sheet. Closing it returns focus to the row
 Matching names or values do not establish equivalent behavior. Missing or unreadable
 evidence remains explicit, and copying between vendors is unavailable.
 Inspection and comparison read files without opening, signing in or activating clients.
+
+**Review** collects shortlisted and reviewed findings for this pair and
+repository. Marks stay in the browser for this local app address when storage
+is available. **History** compares the last two reads in this tab for each
+profile and repository. Use **Refresh setups** for a second read. History
+tracks inventory names, types, scopes and read statuses. Unchanged inventory
+doesn't establish that file contents or values stayed the same.
+
+**Export** downloads a PDF or standalone HTML report of the current results,
+shortlist or all listed items. Each export starts with names and values hidden.
+You can include names and recognized effort, permission and web search choices.
+Check the preview and review names before sharing. File contents, source paths
+and pasted excerpts are excluded.
 
 ## Compare a task
 

@@ -86,7 +86,7 @@ function setupItems(a, b) {
       item({ id: 'system-skills', name: 'Built-in skills', category: 'Skills', scope: 'Codex client', state: 'unavailable', summary: plain('folder not readable'), reason: 'Access denied',
         detail: { values: values('Couldn’t be read', 'Couldn’t be read', false), note: 'Nothing is claimed about built-in skills, including whether they exist.', sources: [], facts: facts([['Read', 'Access denied', 'Access denied']]) }, actions: {} }),
     ] },
-    { id: 'mcp', label: 'MCP and plugins', hiddenSame: 2, items: [
+    { id: 'integrations', label: 'MCP and plugins', hiddenSame: 2, items: [
       item({ id: 'github', name: 'mcp_servers.github', category: 'MCP and plugins', scope: 'Profile config.toml', state: 'redacted', summary: plain('command same · token hidden'), reason: 'Secret values are never compared',
         detail: { values: values('command  npx server-github\nGITHUB_TOKEN  ▪ hidden', 'command  npx server-github\nGITHUB_TOKEN  ▪ hidden'),
           note: 'The command matches. Secret values are never shown or compared, so the tokens may differ.', sources: [], facts: facts([['Connected', 'Not known', 'Not known'], ['Signed in', 'Not known', 'Not known']]) },
