@@ -27,7 +27,14 @@ for (const theme of ['light', 'dark']) {
       await capture('inspection-narrow');
       await page.setViewportSize({ width: 1440, height: 1000 });
       await page.goto(`${server.origin}/compare/setups?a=baseline&b=strict-review`);
-      await page.getByRole('searchbox', { name: 'Find an item' }).fill('model_reasoning_effort');
+      const overview = page.getByRole('region', { name: 'Comparison overview' });
+      await expect(page.getByRole('button', { name: 'Same', exact: true })).toHaveAccessibleDescription('2 items');
+      await expect(overview).toContainText('23 more matches are not listed');
+      const search = page.getByRole('searchbox', { name: 'Find an item' });
+      await search.fill('Built-in skills');
+      await expect(overview.getByRole('heading')).toHaveText('1 item couldn’t be compared');
+      await expect(page.getByRole('complementary')).toContainText('Access denied');
+      await search.fill('model_reasoning_effort');
       await expect(page.getByRole('complementary').getByRole('heading', { name: 'model_reasoning_effort', exact: true })).toBeVisible();
       await expect(page.locator('h1')).toHaveClass('sr-only');
       await capture('comparison');

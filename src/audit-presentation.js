@@ -5,6 +5,8 @@
 // engine already built.
 import { buildAuditExplanation, freezeAuditComparisonEvidence, gateAuditComparisonDeltas } from './audit-explanation.js';
 import { retainedAuditSelectionOptions } from './audit-selection.js';
+import { resourceKey } from './audit-profile-diff.js';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { presentAgentMeasurements } from './audit-agent-measurements.js';
 import { presentReportedUsage } from './audit-usage-presentation.js';
@@ -865,7 +867,7 @@ function setupSummary(state, item, names, hunks) {
     if (l !== undefined && r !== undefined && typeof l !== 'object' && typeof r !== 'object')
       return [{ text: shortValue(l), side: 'a' }, { text: ' → ' }, { text: shortValue(r), side: 'b' }];
     const files = new Set(hunks.map(h => h.path).filter(path => path && path !== 'content' && path !== 'value'));
-    if (files.size) return [{ text: `${files.size} ${files.size === 1 ? 'file' : 'files'} differ` }];
+    if (files.size) return [{ text: `${files.size} ${files.size === 1 ? 'file differs' : 'files differ'}` }];
     const removed = hunks.reduce((n, h) => n + (Array.isArray(h.left) ? h.left.length : 0), 0), added = hunks.reduce((n, h) => n + (Array.isArray(h.right) ? h.right.length : 0), 0);
     if (removed || added) return [{ text: `−${removed}`, side: 'a' }, { text: ' ' }, { text: `+${added}`, side: 'b' }, { text: ' lines' }];
     return [{ text: 'contents differ' }];
@@ -877,7 +879,7 @@ function setupSummary(state, item, names, hunks) {
 const SETUP_NOTE = {
   config: 'This is the configured value. Whether a session used it isn’t known from setup alone; a project setting or launch option can override it.',
   feature: 'This is the configured value. Whether a session used it isn’t known from setup alone.',
-  instruction: 'Instructions differ in what was read. Which instructions a session loads isn’t known from setup alone.',
+  instruction: 'These files show the instructions on disk. They can’t tell us which instructions a session loaded.',
   agent: 'Agent definitions as configured; whether a session used them isn’t known from setup alone.',
   rule: 'Rules as configured; whether Codex enforced them in a session isn’t known from setup alone.',
   skill: 'The whole package was compared, including extra files and permissions, where readable.',
@@ -886,6 +888,14 @@ const SETUP_NOTE = {
   hook: 'Hooks are set up in Codex. Their commands aren’t shown, and Xenoflux never copies them.',
   tool: 'A configured tool doesn’t prove it was available or used in a session.',
 };
+
+function sourceRevision(resource) {
+  const read = resource ? [resource.status, resource.valueStatus] : null;
+  if (read && resource.status !== 'redacted' && !['omitted', 'redacted'].includes(resource.valueStatus)) {
+    read.push(resource.value, resource.version, resource.state, resource.fingerprint ?? resource.detail);
+  }
+  return createHash('sha256').update(JSON.stringify(read)).digest('hex');
+}
 
 function integrationItem(key, identity, entries, names) {
   const evidence = entries.map(({ item }) => item);
@@ -909,6 +919,7 @@ function integrationItem(key, identity, entries, names) {
   const hasConfiguration = entries.some(({ resource }) => resource.state?.configured === 'present');
   return { id: Buffer.from(`integration\0${key}`).toString('base64url'),
     name: identity, category: entries[0].resource.category, scope: 'Integration', label, exactState,
+    revision: Object.fromEntries(['a', 'b'].map(side => [side, createHash('sha256').update(evidence.map(item => item.revision[side]).sort().join()).digest('hex')])),
     exactText: different ? 'Source evidence differs' : unknown ? 'Source evidence is not fully comparable' : 'Source evidence matches',
     ...(unknown && !different ? { reason: 'See configuration and cache evidence for comparison limits.' } : {}),
     summary: [{ text: `${evidence.length} ${evidence.length === 1 ? 'evidence record' : 'evidence records'}` }],
@@ -920,6 +931,15 @@ function integrationItem(key, identity, entries, names) {
 
 function setupItemId(resource) {
   return Buffer.from([resource.category, resource.scope, resource.sourceRole ?? '', resource.provider ?? '', resource.name, resource.path ?? ''].join('\u0000')).toString('base64url');
+}
+
+export function setupObservations(snapshot) {
+  return list(snapshot.resources).map(resource => ({
+    group: SETUP_GROUP.find(([, , matches]) => matches(resource))?.[0] ?? 'other',
+    category: resource.category, name: resource.name ?? 'Unnamed source',
+    scope: SCOPE_TEXT[resource.scope] ?? resource.scope ?? 'Unknown scope',
+    status: resource.status ?? 'unknown',
+  }));
 }
 
 /** One source snapshot, without inferring equivalence or session use. */
@@ -943,7 +963,7 @@ export function presentSetupInventory(snapshot, { home } = {}) {
     });
     const valueStatus = resource.valueStatus ?? (resource.value !== undefined ? 'present' : 'unavailable');
     return { id: resource.id ?? setupItemId(resource), name: resource.name ?? 'Unnamed source', category: resource.category,
-      scope, origin: resource.origin ?? 'Unknown origin', status: resource.status ?? 'unknown',
+      scope, origin: resource.origin ?? 'Unknown origin', status: resource.status ?? 'unknown', revision: sourceRevision(resource),
       value: resource.value === undefined || ['omitted', 'redacted'].includes(valueStatus) ? null
         : typeof resource.value === 'object' ? JSON.stringify(resource.value, null, 2) : String(resource.value),
       valueStatus, note: [resource.note, 'Observed source evidence. Effective overrides, runtime availability, loading and session use are not established.'].filter(Boolean).join(' '),
@@ -987,6 +1007,8 @@ export function presentSetupComparison(value, { home } = {}) {
     const valueOf = side => !side ? bucket === 'unavailable' ? 'Not established from the sources read' : 'Not present' : side.valueStatus === 'omitted' ? localValues ? side.note ?? 'Source value could not be included; see evidence limits' : 'Value not shown (not a recognized safe setting)'
       : side.value !== undefined ? localValues && typeof side.value === 'object' ? JSON.stringify(side.value, null, 2) : shortValue(side.value) : side.detail?.files ? side.detail.files.map(file => file.path).join('\n') : side.status === 'present' ? 'Present' : READ_TEXT[side.status] ?? side.status ?? 'Not known';
     const id = setupItemId(resource);
+    const keys = [l && resourceKey(l, value.left?.profile ?? {}), r && resourceKey(r, value.right?.profile ?? {})].filter(Boolean);
+    const reviewKey = keys.length ? createHash('sha256').update(JSON.stringify([...new Set(keys)].sort())).digest('hex') : id;
     const lines = hunkLines(hunks);
     const useDiff = lines.length > 0 && (isFile || hunks.some(h => Array.isArray(h.left) || Array.isArray(h.right)));
     const scopeText = `${SCOPE_TEXT[resource.scope] ?? resource.scope ?? 'Unknown scope'}${resource.provider && resource.scope === 'plugin' ? ` · ${resource.provider}` : ''}`;
@@ -995,14 +1017,15 @@ export function presentSetupComparison(value, { home } = {}) {
       : READ_TEXT[side.detail?.status] ?? (side.status === 'present' ? 'Present' : side.status);
     const item = {
       id, name: resource.name ?? resource.path ?? 'unnamed', category: resource.category, scope: scopeText, label, exactState: state, exactText: exactStateText(state, names),
+      reviewKey, revision: { a: sourceRevision(l), b: sourceRevision(r) },
       ...(label === 'cannot-compare' ? { reason: resource.reason ?? (state === 'redacted' ? 'Secret values are never compared' : state === 'unavailable' ? 'Couldn’t be read' : 'Not comparable from what was read') } : {}),
       summary: localValues && [l, r].some(side => side?.value && typeof side.value === 'object') && ['identical', 'changed'].includes(state)
         ? [{ text: state === 'identical' ? 'source values match' : 'source values differ' }] : setupSummary(state, resource, names, hunks),
       detail: {
         ...(!useDiff || (localValues && !isFile) ? { values: [{ side: 'a', label: names.a, value: valueOf(l), mono: true }, { side: 'b', label: names.b, value: valueOf(r), mono: true }] } : {}),
         ...(useDiff ? { diff: lines } : {}),
-        note: localValues && resource.category === 'skill' ? 'Package comparison checks full file bytes and file permissions where readable. Text previews have separate size limits; matching files do not prove the skill was loaded or followed.'
-          : localValues && !isFile ? `${resource.sourceRole === 'plugin-cache' ? 'Cached manifest values' : 'Configured source values'} as read on this Mac. Effective overrides, authentication, runtime availability and session use are not established.` : SETUP_NOTE[resource.category] ?? 'Shown as discovered; runtime use isn’t known from setup alone.',
+        note: localValues && resource.category === 'skill' ? 'Xenoflux checks the full contents and permissions of readable files, even when previews are shorter. A match can’t tell you if a session used the skill.'
+          : localValues && !isFile ? `${resource.sourceRole === 'plugin-cache' ? 'Cached manifest values' : 'Configured source values'} on this Mac. Other settings can override these. From files alone, sign-in, runtime availability and session use are not established.` : SETUP_NOTE[resource.category] ?? 'Shown as discovered; runtime use isn’t known from setup alone.',
         sources: [l && { side: 'a', where: tildePath(l.path, home) ?? 'not recorded', scope: SCOPE_TEXT[l.scope] ?? l.scope ?? 'Unknown scope', status: readStatus(l) },
           r && { side: 'b', where: tildePath(r.path, home) ?? 'not recorded', scope: SCOPE_TEXT[r.scope] ?? r.scope ?? 'Unknown scope', status: readStatus(r) }].filter(Boolean),
         facts: [{ label: 'Used by a session', value: 'Not known from setup alone' },

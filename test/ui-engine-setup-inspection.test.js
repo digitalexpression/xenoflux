@@ -83,6 +83,14 @@ test('mixed clients preserve independent values, package files and state, includ
   const f = await fixture(t), a = f.profiles['claude-code'], b = f.profiles.copilot;
   await put(join(a.home, 'plugins/cache/market/sample/1/.claude-plugin/plugin.json'), { name: 'sample', version: '1.0.0' });
   const view = await f.provider.setupComparison({ a: a.name, aClient: 'claude-code', b: b.name, bClient: 'copilot' });
+  assert.ok(Number.isFinite(Date.parse(view.capturedAt)));
+  for (const side of ['a','b']) {
+    assert.ok(view.observations[side].some(r => r.group === 'skills'));
+    for (const record of view.observations[side]) {
+      assert.deepEqual(Object.keys(record).sort(), ['category', 'group', 'name', 'scope', 'status']);
+    }
+    assert.doesNotMatch(JSON.stringify(view.observations[side]), /fixture-model|Package resource/);
+  }
   assert.equal(view.groups.length, 0);
   assert.deepEqual(view.counts, { same: 0, different: 0, cannotCompare: 0 });
   assert.equal(view.copyHref, undefined);
@@ -208,4 +216,31 @@ test('setup GET routes preserve qualified profile names and repository context',
   const mixed = await invoke(`/api/compare/setups?a=Default&aClient=claude-code&b=Default&bClient=copilot&repo=${encodeURIComponent(f.root)}&fresh=1`);
   assert.equal(mixed.project, f.root);
   assert.ok(mixed.separate.a.groups.length && mixed.separate.b.groups.length);
+});
+
+test('setup revisions change with what was read, follow the profile when sides swap and never cover withheld values', async t => {
+  const f = await fixture(t), a = f.profiles.codex;
+  const read = async (left, right) => {
+    const view = await f.provider.setupComparison({ a: left, b: right, fresh: '1' });
+    return name => view.groups.flatMap(group => group.items).find(item => item.name === name && item.scope === 'Profile').revision;
+  };
+  const first = await read(a.name, 'Default'), again = await read(a.name, 'Default'), swapped = await read('Default', a.name);
+  for (const name of ['model', 'AGENTS.md', 'example']) {
+    assert.match(first(name).a, /^[0-9a-f]{64}$/);
+    assert.deepEqual(again(name), first(name));
+    assert.deepEqual(swapped(name), { a: first(name).b, b: first(name).a });
+  }
+  await put(join(a.home, 'skills/example/extra.txt'), 'Changed resource.');
+  await put(join(a.home, 'AGENTS.md'), 'Read the new instructions.');
+  const changed = await read(a.name, 'Default');
+  for (const name of ['AGENTS.md', 'example']) assert.notEqual(changed(name).a, first(name).a);
+  assert.deepEqual(changed('model'), first('model'));
+  const revision = (valueStatus, value, evidence) => items(presentSetupInventory({ resources: [{
+    id: 'x', category: 'config', name: 'config.toml', scope: 'profile', status: 'present', valueStatus, value, ...evidence,
+  }] }))[0].revision;
+  for (const status of ['redacted', 'omitted']) {
+    assert.equal(revision(status, 'one', { fingerprint: 'hash-one' }), revision(status, 'two', { fingerprint: 'hash-two' }));
+    assert.equal(revision(status, 'one', { detail: { text: 'one' } }), revision(status, 'two', { detail: { text: 'two' } }));
+  }
+  assert.notEqual(revision('present', 'one'), revision('present', 'two'));
 });

@@ -1,3 +1,17 @@
+import { relative, sep } from 'node:path';
+
+export function resourceKey(resource, profile) {
+  let path = resource.path ?? '';
+  const roots = resource.scope === 'user' ? [[profile.userHome, '$HOME'], [profile.home, '$CODEX_HOME']]
+    : [[profile.home, '$CODEX_HOME'], [profile.userHome, '$HOME']];
+  for (const [root, prefix] of roots) {
+    if (!root) continue;
+    const rel = relative(root, path);
+    if (rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`))) { path = `${prefix}/${rel}`; break; }
+  }
+  return [resource.category, resource.scope, resource.sourceRole ?? '', resource.provider ?? '', path, resource.name].join('\0');
+}
+
 const MAX_HUNKS = 256;
 
 /** Comparison projection for audit profile resources. Keeps discovered values

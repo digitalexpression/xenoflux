@@ -15,7 +15,7 @@ import { canonicalAuditChecks } from './audit-explanation.js';
 import { exportAuditReport, readAuditReport } from './audit-store.js';
 import { buildAuditReviewPacket, projectAuditReviewState } from './audit-review.js';
 import { evaluateAuditEvidence, previewAuditEvidence } from './audit-review-command.js';
-import { ASSOCIATION, presentComparison, presentEvidence, presentReviews, presentRunExecution, presentSetupComparison, presentSetupInventory, presentSkillPackage } from './audit-presentation.js';
+import { ASSOCIATION, presentComparison, presentEvidence, presentReviews, presentRunExecution, presentSetupComparison, presentSetupInventory, presentSkillPackage, setupObservations } from './audit-presentation.js';
 import { inspectCopyProfile } from './copy-client.js';
 import { managedNativeProfiles, PROFILE_CLIENT_NAMES } from './managed-native-profile.js';
 import { createCodexProfileAccounts } from './codex-profile-accounts.js';
@@ -1228,8 +1228,11 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
         ...(!native && item.actions.package ? { packageHref: `/compare/setups/skills/${encodeURIComponent(item.actions.package)}?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}&item=${encodeURIComponent(item.id)}${repo ? `&repo=${encodeURIComponent(repo)}` : ''}` } : {}),
         ...(!native && item.actions.guidance ? { guidance: item.actions.guidance } : {}),
       } })) }));
+      const captured = new Date(setups.get(setupKey(a, b, aClient, bClient, repo)).at);
       return { a: describe(a, aClient, value.left.profile), b: describe(b, bClient, value.right.profile), project: repo ?? null,
-        readAt: `Today’s setup, read ${new Date(setups.get(setupKey(a, b, aClient, bClient, repo)).at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`,
+        readAt: `Today’s setup, read ${captured.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })}`,
+        capturedAt: captured.toISOString(),
+        observations: { a: setupObservations(value.left), b: setupObservations(value.right) },
         counts: view.counts, limits: view.limits, groups,
         ...(mixed ? { separate: { reason: value.comparison.reason, a: presentSetupInventory(value.left, { home: defaultUserHome }), b: presentSetupInventory(value.right, { home: defaultUserHome }) } } : {}),
         ...(!mixed && native && target !== 'Default' ? { copyHref: `/profiles/${encodeURIComponent(target)}/copy?from=${encodeURIComponent(source)}` } : {}) };

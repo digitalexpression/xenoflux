@@ -340,10 +340,15 @@ stays beside the list on wide screens and above it on narrow screens, with
 independent scrolling. Keep reading limits, setup selection and explicit refresh
 in the toolbar. Browsing source evidence uses the current read.
 
-Use one compact frame for same-client and mixed-client comparisons, with aligned
-profile columns, search, filters and icon-labeled collapsible categories. Mixed-client
+Lead setup comparisons with a plain-language finding and the Connection map.
+Use a cobalt stack on the left and an orchid stack on the right, with selectable
+categories between them. At narrow widths place the stacks above the categories.
+Label each side and show counts in text. Highlight connected paths on focus
+and hover. Honor reduced motion. Keep the same selection across reading levels.
+Follow the map with aligned profile columns, search, filters, list and grid views.
+Mixed-client
 inventories keep independent labels and coverage under aligned category headings.
-Keep the breadcrumb, reading limits, profile selection and refresh in the toolbar. The
+Keep history, review, export, reading limits, profile selection and refresh in the toolbar. The
 results and docked inspector scroll independently. On narrow screens, opening
 a row shows a bottom sheet and closing it returns focus to that row. Keep the
 exact state, content diff and eligible copy actions in the same-client inspector.

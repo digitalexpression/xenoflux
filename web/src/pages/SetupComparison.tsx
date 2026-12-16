@@ -1,31 +1,30 @@
-import { useId, useState } from 'react';
+import { lazy, Suspense, useId, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { ArrowLeftRight, RefreshCw, Users } from 'lucide-react';
 import { apiGet } from '@/api/client';
-import type { SetupChoice, SetupOptions, SetupComparison as View, SetupItem, Side } from '@/api/types';
-import { ComparisonBadge } from '@/components/badges';
-import { Disclosure } from '@/components/controls';
-import { DiffBlock } from '@/components/diff';
+import type { SetupChoice, SetupOptions, SetupComparison as View } from '@/api/types';
 import { Loading, LoadError, Page, PageTitle, useInfo } from '@/components/layout';
-import { SimulatedNote, WarningAlert } from '@/components/notices';
+import { ErrorPanel, SimulatedNote, WarningAlert } from '@/components/notices';
 import { SideText } from '@/components/profile';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogClose, DialogContent } from '@/components/ui/dialog';
 import { useResource } from '@/lib/useResource';
-import { cn } from '@/lib/cn';
 import { setupChoiceKey, setupChoices, setupInspectHref, setupLabel, setupParams, setupSelection, type SetupSelection } from '@/components/setup-inventory';
-import { SetupComparisonCoverage, SetupComparisonInventory } from '@/components/setup-comparison-inventory';
+import { SetupComparisonCoverage } from '@/components/setup-comparison-inventory';
+import { SetupReadingCoverage, setupSides, type SetupProfiles, type SetupResultFocus } from '@/components/setup-comparison-layout';
 
-import { SetupComparisonWorkspace, SetupInspectorSides, SetupReadingCoverage, setupSides,
-  type SetupProfiles, type SetupResultFocus, type SetupResultGroup, type SetupResultRow } from '@/components/setup-comparison-layout';
+// The bundle is named by its contents, so a page left open across an update asks for a file that is gone.
+const SetupComparisonWorkspace = lazy(() => import('@/components/setup-workspace').catch(() => ({ default: WorkspaceUnavailable })));
 
-const contentFilters = [
-  { value: 'all', label: 'All items' }, { value: 'different', label: 'Different' },
-  { value: 'same', label: 'Same' }, { value: 'cannot-compare', label: 'Could not compare' },
-];
+function WorkspaceUnavailable() {
+  return <ErrorPanel title="Couldn’t load the comparison" actions={<Button onClick={() => window.location.reload()}>Reload page</Button>}>
+    Xenoflux may have been updated or stopped since you opened this page.
+  </ErrorPanel>;
+}
 
 export function SetupComparison() {
   const [params, setParams] = useSearchParams();
+  const [previous, setPrevious] = useState<SetupProfiles>();
   const first = setupSelection(params.get('a') ?? '', params.get('aClient'));
   const second = setupSelection(params.get('b') ?? '', params.get('bClient'));
   const repo = params.get('repo') ?? '';
@@ -33,7 +32,11 @@ export function SetupComparison() {
   const focus = name && group ? { name, group, scope: params.get('scope') ?? '' } : undefined;
   if (!first || !second) return <ChooseProfiles first={first} repo={repo} focus={focus} />;
   return <ComparisonView key={JSON.stringify([first, second, repo, focus])} first={first} second={second} repo={repo} focus={focus}
-    onChange={(x, y, repository) => setParams(setupParams(x, y, repository))} />;
+    previous={previous}
+    onChange={(x, y, repository) => {
+      if ((x.client === y.client) !== (first.client === second.client)) setPrevious({ a: first, b: second });
+      setParams(setupParams(x, y, repository));
+    }} />;
 }
 
 function ChooseProfiles({ first, repo, focus }: { first: SetupSelection | null; repo: string; focus?: SetupResultFocus }) {
@@ -47,7 +50,7 @@ function ChooseProfiles({ first, repo, focus }: { first: SetupSelection | null; 
   return (
     <Page current="compare" title="Compare setups">
       <PageTitle breadcrumb={[{ label: 'Comparisons', to: '/comparisons' }, { label: 'Compare setups' }]} title="Compare setups"
-        subtitle="Choose two profiles from the same or different clients. This reads current local sources; nothing is copied, activated, signed in or opened." />
+        subtitle="Choose two profiles to see how they’re set up. Xenoflux reads files on this Mac without changing them or opening either client." />
       {options.error ? <LoadError error={options.error} onRetry={options.reload} /> : null}
       {options.loading && !options.data ? <Loading label="Reading setup choices…" rows={1} /> : null}
       {options.data?.warnings.map((warning, index) => <p className="text-ui" key={index}>{warning}</p>)}
@@ -74,18 +77,21 @@ function ProfilePairForm({ choices, initial, initialRepo, onSubmit, submitLabel,
   const ready = Boolean(left?.available && right?.available && aKey !== bKey && !unavailable);
   return (
     <form className="panel flex flex-col gap-4" onSubmit={event => { event.preventDefault(); if (!ready || !a || !b) { setError(true); return; } onSubmit(a, b, repo.trim()); }}>
-      <div className="flex flex-wrap gap-4 items-end">
-        <div className="flex-1 min-w-0 basis-[200px]">
+      <div className="setup-profile-pair">
+        <div className="edge-a">
           <label htmlFor={idA} className="field-label"><SideText side="a">First</SideText> · left side</label>
           <select id={idA} className="input" value={aKey} onChange={event => { setA(names.find(choice => choice.key === event.target.value) ?? null); setError(false); }}><option value="">Choose a setup</option>{names.map(choice => <option key={choice.key} value={choice.key} disabled={!choice.available}>{choice.label}{!choice.available ? ' · unavailable' : ''}</option>)}</select>
         </div>
         <Button size="icon" aria-label="Swap the two profiles" onClick={() => { setA(b); setB(a); }}><ArrowLeftRight size={18} aria-hidden="true" /></Button>
-        <div className="flex-1 min-w-0 basis-[200px]">
+        <div className="edge-b">
           <label htmlFor={idB} className="field-label"><SideText side="b">Second</SideText> · right side</label>
           <select id={idB} className="input" value={bKey} onChange={event => { setB(names.find(choice => choice.key === event.target.value) ?? null); setError(false); }}
             aria-invalid={error || undefined} aria-describedby={error ? errorId : undefined}><option value="">Choose a setup</option>{names.map(choice => <option key={choice.key} value={choice.key} disabled={!choice.available}>{choice.label}{!choice.available ? ' · unavailable' : ''}</option>)}</select>
         </div>
       </div>
+      {ready && <p className="text-ui" aria-live="polite">{a?.client === b?.client
+        ? 'See which settings, instructions and skills match, which differ, and what couldn’t be checked.'
+        : 'These clients work differently. You can compare skill names and read each setup separately. Copying between clients is unavailable.'}</p>}
       {[left, right].filter(choice => choice && !choice.available).map((choice, index) => <p className="text-ui" key={index}>{choice?.label} · {choice?.reason}</p>)}
       <div><label htmlFor={repoId} className="field-label">Repository scope (optional)</label><input id={repoId} className="input font-mono" value={repo} onChange={event => setRepo(event.target.value)} placeholder="/absolute/path/to/repository" /></div>
       {error ? <p id={errorId} role="alert" className="text-ui" style={{ color: 'var(--color-error)' }}>Choose two different, available setups.</p> : null}
@@ -94,14 +100,16 @@ function ProfilePairForm({ choices, initial, initialRepo, onSubmit, submitLabel,
   );
 }
 
-function ComparisonView({ first, second, repo, focus, onChange }: { first: SetupSelection; second: SetupSelection; repo: string; focus?: SetupResultFocus; onChange: (a: SetupSelection, b: SetupSelection, repo: string) => void }) {
+function ComparisonView({ first, second, repo, focus, previous, onChange }: { previous?: SetupProfiles; first: SetupSelection; second: SetupSelection; repo: string; focus?: SetupResultFocus; onChange: (a: SetupSelection, b: SetupSelection, repo: string) => void }) {
   const info = useInfo();
   const view = useResource(() => apiGet<View>('/api/compare/setups', { ...setupParams(first, second, repo), fresh: '1' }), JSON.stringify([first, second, repo]));
   const options = useResource(() => apiGet<SetupOptions>('/api/setups/options'), 'setup-options', { live: true });
   const [changing, setChanging] = useState(false);
+  const [tools, setTools] = useState<HTMLDivElement | null>(null);
   const data = view.data;
   const profiles = { a: first, b: second };
   const actions = <div className="setup-compare-toolbar" role="group" aria-label="Comparison toolbar">
+    <div className="contents" ref={setTools} />
     {data?.separate ? <SetupComparisonCoverage inventories={data.separate} profiles={profiles} readAt={data.readAt} repo={repo} />
       : data && !data.blocked ? <SameClientCoverage data={data} profiles={profiles} repo={repo} /> : null}
     <Button onClick={() => setChanging(true)}><Users size={16} aria-hidden="true" /> Change profiles…</Button>
@@ -119,9 +127,11 @@ function ComparisonView({ first, second, repo, focus, onChange }: { first: Setup
       {view.error ? <>{data ? <p className="hint">Previous read shown. Refresh failed; these observations have not been updated.</p> : null}<LoadError error={view.error} onRetry={view.reload} /></> : null}
       {data?.copyHref ? <div><Link className="btn" to={data.copyHref}>Preview copying selected settings</Link></div> : null}
       {view.loading && !data ? <Loading label="Reading both setups…" /> : null}
-      {data && !data.blocked ? (data.separate
-        ? <SetupComparisonInventory inventories={data.separate} profiles={profiles} focus={focus} onSwap={() => onChange(second, first, repo)} />
-        : <SameClientComparison data={data} profiles={profiles} focus={focus} onSwap={() => onChange(second, first, repo)} />) : null}
+      {data && !data.blocked ? <Suspense fallback={<Loading label="Preparing comparison…" />}>
+        <SetupComparisonWorkspace previous={previous} data={data} profiles={profiles} focus={focus} toolbar={tools}
+          choices={options.error ? [] : options.data?.choices ?? []} repo={repo} onPair={(a, b) => onChange(a, b, repo)}
+          refresh={view.reload} loading={view.loading} simulated={info?.mode === 'demo'} />
+      </Suspense> : null}
       <Dialog open={changing} onOpenChange={setChanging}>
         {changing ? (
           <DialogContent title="Change profiles">
@@ -137,7 +147,7 @@ function ComparisonView({ first, second, repo, focus, onChange }: { first: Setup
 }
 
 function SameClientCoverage({ data, profiles, repo }: { data: View; profiles: SetupProfiles; repo: string }) {
-  return <SetupReadingCoverage>
+  return <SetupReadingCoverage partial={Boolean(data.limits)}>
     <p className="hint">{data.readAt} · Current local sources</p>
     {data.limits ? <>
       <p className="text-ui">{data.limits.text}</p>
@@ -150,92 +160,4 @@ function SameClientCoverage({ data, profiles, repo }: { data: View; profiles: Se
       {setupSides.map(side => <Link key={side} to={setupInspectHref(profiles[side], repo)}>Inspect {setupLabel(profiles[side])}</Link>)}
     </div>
   </SetupReadingCoverage>;
-}
-
-type ContentRow = SetupResultRow & { item: SetupItem };
-
-function itemValue(item: SetupItem, side: Side) {
-  const box = item.detail.values?.find(value => value.side === side);
-  const source = item.detail.sources.find(record => record.side === side || record.side === 'both');
-  const missing = (item.exactState === 'added' && side === 'a') || (item.exactState === 'removed' && side === 'b');
-  return {
-    text: box?.value ?? (missing ? 'Not present' : source?.status ?? '—'),
-    mono: box?.mono, colored: item.label === 'different' && Boolean(box),
-  };
-}
-
-function SameClientComparison({ data, profiles, onSwap, focus }: { data: View; profiles: SetupProfiles; onSwap: () => void; focus?: SetupResultFocus }) {
-  const groups: SetupResultGroup<ContentRow>[] = data.groups.map(group => ({
-    id: group.id, label: group.label, rows: group.items.map(item => ({
-      id: item.id, name: item.name, scope: item.scope, filter: item.label, item,
-      values: { a: itemValue(item, 'a'), b: itemValue(item, 'b') },
-      result: <ComparisonBadge label={item.label} exactState={item.exactState} />,
-    })),
-  }));
-  const notice = data.counts.different === 0
-    ? <>No differences found in the sources read. {data.counts.cannotCompare ? `${data.counts.cannotCompare} could not be compared.` : null}</>
-    : null;
-  return <SetupComparisonWorkspace profiles={profiles} groups={groups} filters={contentFilters} onSwap={onSwap} notice={notice} focus={focus}
-    inspect={row => ({
-      summary: <>
-        <div className="flex flex-wrap gap-2 items-center">{row.result}<span className="text-ui">{row.item.exactText}</span></div>
-        <p className="meta">{row.item.category} · {row.item.scope}</p>
-        {row.item.actions.packageHref || row.item.actions.copy ? <div className="flex flex-wrap gap-2">
-          {row.item.actions.packageHref ? <Link className="btn" to={row.item.actions.packageHref}>Open package files</Link> : null}
-          {row.item.actions.copy ? <Link className="btn" to={row.item.actions.copy.href}>{row.item.actions.copy.label}</Link> : null}
-        </div> : null}
-      </>,
-      evidence: <><SetupInspectorSides profiles={profiles} values={row.values} />
-        {row.item.reason ? <p className="text-ui">{row.item.reason}</p> : null}
-        <ContentEvidence item={row.item} a={profiles.a.name} b={profiles.b.name} />
-      </>,
-    })} />;
-}
-
-function ContentEvidence({ item, a, b }: { item: SetupItem; a: string; b: string }) {
-  return <>
-    {item.detail.diff ? <section aria-label="Content diff" className="setup-compare-inspector-side">
-      <h3 className="text-ui font-semibold">Content diff</h3>
-      <DiffBlock lines={item.detail.diff} a={a} b={b} label={`Differences in ${item.name}`} />
-    </section> : null}
-    <p className="text-ui">{item.detail.note}</p>
-    {item.detail.evidence ? (
-      <Disclosure label="Inspect source evidence" expandedLabel="Hide source evidence">
-        <div className="flex flex-col gap-4">
-          {item.detail.evidence.map(record => (
-            <section key={record.id} className="flex flex-col gap-2 border-t pt-3" style={{ borderColor: 'var(--color-divider)' }} aria-label={`${record.name} · ${record.scope}`}>
-              <h3 className="text-ui font-semibold">{record.name} · {record.scope}</h3>
-              <div className="flex flex-wrap items-center gap-2"><ComparisonBadge label={record.label} exactState={record.exactState} /><span className="text-ui">{record.exactText}</span></div>
-              {record.reason ? <p className="text-ui">{record.reason}</p> : null}
-              {record.detail.values?.map(box => <p key={box.side} className={cn('text-ui whitespace-pre-wrap wrap-anywhere', record.label === 'different' ? (box.side === 'a' ? 'side-a' : 'side-b') : 'muted')}><span className="font-semibold">{box.label}</span>: <span className="font-mono">{box.value}</span></p>)}
-              {record.detail.diff ? <DiffBlock lines={record.detail.diff} a={a} b={b} label={`Differences in ${record.name}`} /> : null}
-              <dl><SetupSources sources={record.detail.sources} a={a} b={b} />
-                {record.detail.facts.filter(fact => fact.label.startsWith('Cache aliases')).map(fact => <div key={fact.label} className="text-ui wrap-anywhere"><dt className="font-medium">{fact.label}</dt><dd className="muted">{fact.value}</dd></div>)}
-              </dl>
-            </section>
-          ))}
-        </div>
-      </Disclosure>
-    ) : null}
-    {item.detail.sources.length || item.detail.facts.length ? (
-      <Disclosure label="Where it’s set and what we know" expandedLabel="Hide where it’s set">
-        <dl className="flex flex-col gap-2 text-ui">
-          <SetupSources sources={item.detail.sources} a={a} b={b} />
-          {item.detail.facts.map(fact => <div key={fact.label}><dt className="font-medium">{fact.label}</dt><dd className="muted">{fact.value}</dd></div>)}
-        </dl>
-      </Disclosure>
-    ) : null}
-    {item.actions.guidance?.length ? (
-      <Disclosure label="How to set this up in Codex" expandedLabel="Hide setup steps">
-        <ol className="list-decimal pl-5 text-ui flex flex-col gap-1">{item.actions.guidance.map(step => <li key={step}>{step}</li>)}</ol>
-      </Disclosure>
-    ) : null}
-  </>;
-}
-
-function SetupSources({ sources, a, b }: { sources: SetupItem['detail']['sources']; a: string; b: string }) {
-  return <>{sources.map((source, index) => <div key={`${source.side}|${source.where}|${index}`} className="text-ui wrap-anywhere">
-    <dt className="font-medium">{source.side === 'a' ? a : source.side === 'b' ? b : `${a} and ${b}`} · {source.scope}</dt>
-    <dd className="muted"><span className="font-mono">{source.where}</span> · {source.status}</dd>
-  </div>)}</>;
 }

@@ -104,6 +104,9 @@ export interface SetupItem {
   label: ComparisonLabel;
   exactState: ExactState;
   exactText: string;
+  reviewKey?: string;
+  /** Opaque digest of what was read on each side. */
+  revision?: Record<Side, string>;
   reason?: string;
   summary: SummaryPart[];
   detail: {
@@ -124,7 +127,7 @@ export interface SetupChoice {
 export interface SetupOptions { choices: SetupChoice[]; warnings: string[] }
 export interface SetupSourceFile { path: string; status: string; preview: string | null; note: string | null }
 export interface SetupSourceItem {
-  id: string; name: string; category: string; scope: string; origin: string; status: string;
+  id: string; name: string; category: string; scope: string; origin: string; status: string; revision?: string;
   value: string | null; valueStatus: string; note: string;
   sources: { where: string; scope: string; status: string }[];
   facts: Fact[]; files: SetupSourceFile[];
@@ -134,7 +137,10 @@ export interface SetupInventory { status: string; warnings: string[]; coverage: 
 export interface SetupInspection {
   profile: ProfileRef & { client: ProfileClient }; project: string | null; readAt: string; inventory: SetupInventory;
 }
+export type SetupReading = Pick<SetupSourceItem, 'name' | 'category' | 'scope' | 'status'> & { group: string };
 export interface SetupComparison {
+  capturedAt?: string;
+  observations?: Record<Side, SetupReading[]>;
   a: ProfileRef;
   b: ProfileRef;
   project: string | null;

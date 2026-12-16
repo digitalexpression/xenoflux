@@ -309,3 +309,19 @@ for (const [width, theme] of [[320, 'light'], [390, 'dark'], [1200, 'light']]) {
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme);
   });
 }
+
+test('connection map switches comparison modes and vendors without losing repository scope', async ({ app, page }) => {
+  const { repository } = app.setupSources;
+  await page.goto(app.origin + '/compare/setups?' + new URLSearchParams({ a: 'baseline', b: 'strict-review', repo: repository }));
+  const map = page.getByRole('region', { name: 'Connection map' });
+  await map.getByRole('button', { name: 'Across vendors' }).click();
+  await expect(map.getByRole('button', { name: 'Across vendors' })).toHaveAttribute('aria-pressed', 'true');
+  await map.getByRole('combobox', { name: 'Right profile' }).selectOption({ label: 'Default · GitHub Copilot' });
+  await expect(page).toHaveURL(/bClient=copilot/);
+  await expect(page.getByRole('link', { name: /Copy from|Preview copying/ })).toHaveCount(0);
+  await map.getByRole('button', { name: 'Same vendor' }).click();
+  await expect(map.getByRole('button', { name: 'Same vendor' })).toHaveAttribute('aria-pressed', 'true');
+  expect(new URL(page.url()).searchParams.get('repo')).toBe(repository);
+  await page.getByRole('button', { name: 'Grid', exact: true }).click();
+  await expect(page.getByRole('region', { name: 'Comparison results' }).locator('button[aria-current=true]')).toBeVisible();
+});
