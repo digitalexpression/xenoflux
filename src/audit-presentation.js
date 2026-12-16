@@ -888,13 +888,12 @@ const SETUP_NOTE = {
   tool: 'A configured tool doesn’t prove it was available or used in a session.',
 };
 
-// Identifies what was read from one side, so a saved review can tell when it changed.
-// Fingerprints cover full files; the detail covers previews when no fingerprint exists.
-// Withheld values stay out, so a digest can't be used to guess them.
 function sourceRevision(resource) {
-  const withheld = ['omitted', 'redacted'].includes(resource?.valueStatus);
-  const read = resource && [resource.status, resource.valueStatus, withheld ? null : resource.value, resource.version, resource.state, resource.fingerprint ?? resource.detail];
-  return createHash('sha256').update(JSON.stringify(read ?? null)).digest('hex');
+  const read = resource ? [resource.status, resource.valueStatus] : null;
+  if (read && resource.status !== 'redacted' && !['omitted', 'redacted'].includes(resource.valueStatus)) {
+    read.push(resource.value, resource.version, resource.state, resource.fingerprint ?? resource.detail);
+  }
+  return createHash('sha256').update(JSON.stringify(read)).digest('hex');
 }
 
 function integrationItem(key, identity, entries, names) {

@@ -28,6 +28,8 @@ test('files missing from both profiles and unread files are not counted as match
   await page.goto(app.origin + pair);
   const map = page.getByRole('region', { name: 'Connection map' });
   await expect(map.getByRole('button', { name: /^Explore Settings, baseline · Codex 0 and 1 unread,/ })).toContainText('1 unread');
+  const missingCount = await map.getByRole('button', { name: /^\d+ missing from both$/ }).innerText();
+  await expect(page.getByRole('region', { name: 'Comparison overview' })).toContainText(missingCount);
   const missing = button(page, 'Missing from both');
   await missing.click();
   const results = page.getByRole('region', { name: 'Comparison results' });
@@ -35,8 +37,16 @@ test('files missing from both profiles and unread files are not counted as match
   await expect(results.getByRole('button', { name: /^Missing from both / }).first()).toBeVisible();
   await expect(inspector).toContainText('Neither profile lists this file.');
   await expect(inspector.getByText('Same', { exact: true })).toHaveCount(0);
+  await button(page, 'Export').click();
+  const [download] = await Promise.all([page.waitForEvent('download'), button(page, 'Download HTML').click()]);
+  const report = await readFile(await download.path(), 'utf8');
+  expect(report).toContain('Missing from both');
+  expect(report).not.toContain('identical');
+  await page.keyboard.press('Escape');
   await button(page, 'Same').click();
-  for (const row of await results.getByRole('button', { name: /^Same / }).all()) await expect(row).not.toContainText('Missing');
+  const matches = results.getByRole('button', { name: /^Same / });
+  await expect(matches.first()).toBeVisible();
+  for (const row of await matches.all()) await expect(row).not.toContainText('Missing');
 });
 
 test('a reviewed item reopens after its content changes and survives an unchanged refresh and a swap', async ({ app, page }) => {
@@ -51,8 +61,17 @@ test('a reviewed item reopens after its content changes and survives an unchange
   await button(page, 'Swap the two profiles').click();
   await open();
   await expect(button(inspector, 'Reviewed')).toBeVisible();
+  await page.evaluate(() => {
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    const pending = new Promise(resolve => { window.resumeReviews = resolve; });
+    crypto.subtle.digest = async (...args) => { await pending; return digest(...args); };
+  });
   await writeFile(join(app.homes.strict.home, 'config.toml'), config('low'));
   await button(page, 'Refresh setups').click();
+  await expect(inspector.getByText('low', { exact: true }).first()).toBeVisible();
+  await expect(button(inspector, 'Mark reviewed')).toBeDisabled();
+  await expect(button(page, 'Export')).toBeDisabled();
+  await page.evaluate(() => window.resumeReviews());
   await expect(inspector).toContainText('Changed since your review');
   await expect(button(inspector, 'Mark reviewed')).toBeVisible();
   await expect(button(inspector, 'Shortlisted')).toBeVisible();

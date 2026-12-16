@@ -311,7 +311,7 @@ export function ReportPanel(props: Props) {
           <Button
             variant={f === 'pdf' ? 'primary' : 'secondary'}
             key={f}
-            disabled={!report.contents.length}
+            disabled={!review.ready || !report.contents.length}
             onClick={() => setFile(download(report, f, reveal))}
           >
             {f === 'pdf' ? <Download size={16} /> : <FileCode size={16} />}Download {f.toUpperCase()}

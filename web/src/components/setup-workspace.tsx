@@ -322,11 +322,11 @@ export default function SetupComparisonWorkspace({
               <History size={15} />
               History
             </Button>
-            <Button onClick={() => setPanel('review')}>
+            <Button disabled={!review.ready} onClick={() => setPanel('review')}>
               <Bookmark size={15} />
               Review{starCount ? ' ' + starCount : ''}
             </Button>
-            <Button onClick={() => setPanel('report')}>
+            <Button disabled={!review.ready} onClick={() => setPanel('report')}>
               <FileDown size={15} />
               Export
             </Button>

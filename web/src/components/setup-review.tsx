@@ -40,7 +40,8 @@ function format({ star, reviewed }: Saved) {
 export function useReview(rows: Finding[], profiles: SetupProfiles, repo: string, simulated: boolean): Review {
   const [saved, setSaved] = useState<Record<string, Saved>>({});
   const [persistent, setPersistent] = useState(false);
-  const [identities, setIdentities] = useState(new Map<string, Identity>());
+  const [lookup, setLookup] = useState<{ rows: Finding[]; identities: Map<string, Identity> }>();
+  const identities = lookup?.rows === rows ? lookup.identities : undefined;
   const a = setupLabel(profiles.a),
     b = setupLabel(profiles.b);
   useEffect(() => {
@@ -70,17 +71,19 @@ export function useReview(rows: Finding[], profiles: SetupProfiles, repo: string
       );
     }
     async function read() {
-      let entries: (readonly [string, Identity])[];
+      let entries: (readonly [string, Identity])[] | undefined;
       let stored: Record<string, Saved> | undefined;
       try {
         entries = await identify();
         stored = Object.fromEntries(entries.map(([, { key }]) => [key, parse(localStorage.getItem(key))]));
       } catch {
-        // Without browser storage, marks last for this page only.
-        entries = entries! ?? rows.map((row) => [row.id, { key: row.id, revision: 'page' }] as const);
+        if (!entries) {
+          entries = rows.map((row) => [row.id, { key: row.id, revision: 'page' }] as const);
+          if (live) setSaved({});
+        }
       }
       if (!live) return;
-      setIdentities(new Map(entries));
+      setLookup({ rows, identities: new Map(entries) });
       if (stored) setSaved(stored);
       setPersistent(!!stored);
     }
@@ -90,12 +93,12 @@ export function useReview(rows: Finding[], profiles: SetupProfiles, repo: string
     };
   }, [rows, a, b, repo, simulated]);
   function mark(row: Finding): Mark {
-    const identity = identities.get(row.id);
+    const identity = identities?.get(row.id);
     const { star, reviewed } = (identity && saved[identity.key]) ?? {};
     return { star: !!star, done: !!reviewed && reviewed === identity?.revision, changed: !!reviewed && reviewed !== identity?.revision };
   }
   function toggle(row: Finding, flag: 'star' | 'done') {
-    const identity = identities.get(row.id);
+    const identity = identities?.get(row.id);
     if (!identity) return;
     const { key, revision } = identity;
     const last = saved[key] ?? {};
@@ -109,7 +112,7 @@ export function useReview(rows: Finding[], profiles: SetupProfiles, repo: string
       setPersistent(false);
     }
   }
-  return { mark, toggle, persistent, ready: identities.size > 0 };
+  return { mark, toggle, persistent, ready: !!identities };
 }
 
 export function MarkButtons({ review, row }: { review: Review; row: Finding }) {

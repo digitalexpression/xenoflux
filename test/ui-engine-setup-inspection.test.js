@@ -235,7 +235,12 @@ test('setup revisions change with what was read, follow the profile when sides s
   const changed = await read(a.name, 'Default');
   for (const name of ['AGENTS.md', 'example']) assert.notEqual(changed(name).a, first(name).a);
   assert.deepEqual(changed('model'), first('model'));
-  const revision = value => items(presentSetupInventory({ resources: [{ id: 'x', category: 'config', name: 'token', scope: 'profile',
-    status: 'present', valueStatus: 'redacted', value }] }))[0].revision;
-  assert.equal(revision('one'), revision('two'));
+  const revision = (valueStatus, value, evidence) => items(presentSetupInventory({ resources: [{
+    id: 'x', category: 'config', name: 'config.toml', scope: 'profile', status: 'present', valueStatus, value, ...evidence,
+  }] }))[0].revision;
+  for (const status of ['redacted', 'omitted']) {
+    assert.equal(revision(status, 'one', { fingerprint: 'hash-one' }), revision(status, 'two', { fingerprint: 'hash-two' }));
+    assert.equal(revision(status, 'one', { detail: { text: 'one' } }), revision(status, 'two', { detail: { text: 'two' } }));
+  }
+  assert.notEqual(revision('present', 'one'), revision('present', 'two'));
 });
