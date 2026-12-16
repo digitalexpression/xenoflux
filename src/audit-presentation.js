@@ -5,6 +5,7 @@
 // engine already built.
 import { buildAuditExplanation, freezeAuditComparisonEvidence, gateAuditComparisonDeltas } from './audit-explanation.js';
 import { retainedAuditSelectionOptions } from './audit-selection.js';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { presentAgentMeasurements } from './audit-agent-measurements.js';
 import { presentReportedUsage } from './audit-usage-presentation.js';
@@ -887,6 +888,15 @@ const SETUP_NOTE = {
   tool: 'A configured tool doesn’t prove it was available or used in a session.',
 };
 
+// Identifies what was read from one side, so a saved review can tell when it changed.
+// Fingerprints cover full files; the detail covers previews when no fingerprint exists.
+// Withheld values stay out, so a digest can't be used to guess them.
+function sourceRevision(resource) {
+  const withheld = ['omitted', 'redacted'].includes(resource?.valueStatus);
+  const read = resource && [resource.status, resource.valueStatus, withheld ? null : resource.value, resource.version, resource.state, resource.fingerprint ?? resource.detail];
+  return createHash('sha256').update(JSON.stringify(read ?? null)).digest('hex');
+}
+
 function integrationItem(key, identity, entries, names) {
   const evidence = entries.map(({ item }) => item);
   const different = evidence.some(item => item.label === 'different');
@@ -909,6 +919,7 @@ function integrationItem(key, identity, entries, names) {
   const hasConfiguration = entries.some(({ resource }) => resource.state?.configured === 'present');
   return { id: Buffer.from(`integration\0${key}`).toString('base64url'),
     name: identity, category: entries[0].resource.category, scope: 'Integration', label, exactState,
+    revision: Object.fromEntries(['a', 'b'].map(side => [side, createHash('sha256').update(evidence.map(item => item.revision[side]).sort().join()).digest('hex')])),
     exactText: different ? 'Source evidence differs' : unknown ? 'Source evidence is not fully comparable' : 'Source evidence matches',
     ...(unknown && !different ? { reason: 'See configuration and cache evidence for comparison limits.' } : {}),
     summary: [{ text: `${evidence.length} ${evidence.length === 1 ? 'evidence record' : 'evidence records'}` }],
@@ -952,7 +963,7 @@ export function presentSetupInventory(snapshot, { home } = {}) {
     });
     const valueStatus = resource.valueStatus ?? (resource.value !== undefined ? 'present' : 'unavailable');
     return { id: resource.id ?? setupItemId(resource), name: resource.name ?? 'Unnamed source', category: resource.category,
-      scope, origin: resource.origin ?? 'Unknown origin', status: resource.status ?? 'unknown',
+      scope, origin: resource.origin ?? 'Unknown origin', status: resource.status ?? 'unknown', revision: sourceRevision(resource),
       value: resource.value === undefined || ['omitted', 'redacted'].includes(valueStatus) ? null
         : typeof resource.value === 'object' ? JSON.stringify(resource.value, null, 2) : String(resource.value),
       valueStatus, note: [resource.note, 'Observed source evidence. Effective overrides, runtime availability, loading and session use are not established.'].filter(Boolean).join(' '),
@@ -1004,6 +1015,7 @@ export function presentSetupComparison(value, { home } = {}) {
       : READ_TEXT[side.detail?.status] ?? (side.status === 'present' ? 'Present' : side.status);
     const item = {
       id, name: resource.name ?? resource.path ?? 'unnamed', category: resource.category, scope: scopeText, label, exactState: state, exactText: exactStateText(state, names),
+      revision: { a: sourceRevision(l), b: sourceRevision(r) },
       ...(label === 'cannot-compare' ? { reason: resource.reason ?? (state === 'redacted' ? 'Secret values are never compared' : state === 'unavailable' ? 'Couldn’t be read' : 'Not comparable from what was read') } : {}),
       summary: localValues && [l, r].some(side => side?.value && typeof side.value === 'object') && ['identical', 'changed'].includes(state)
         ? [{ text: state === 'identical' ? 'source values match' : 'source values differ' }] : setupSummary(state, resource, names, hunks),

@@ -191,7 +191,8 @@ setup** rereads the selected scope. Invalid repository paths show an error.
 Choose **Compare with…** to select another profile from the same or a different
 vendor. On the **Connection map**, choose either profile name to change it,
 or switch between **Same vendor** and **Across vendors**. The numbers at the
-ends of a category count observed entries on each side. The middle describes
+ends of a category count entries read on each side. Entries that were found but
+couldn't be read are marked **unread**. The middle describes
 the comparison results. Several entries can contribute to one result.
 Choose a category for highlights, then **See results** for the full list.
 **Compare this item…** in the Inspector starts the comparison with
@@ -200,7 +201,8 @@ setups** from the comparison toolbar.
 
 For profiles from the same vendor, the overview separates items with different
 values or files from items found in only one profile. Choose **Different** to
-see those items. **Same** covers only what Xenoflux could read. Choose **Could
+see those items. **Same** covers only what Xenoflux could read. **Missing from
+both** lists files that neither profile has. Choose **Could
 not compare** to see what prevented a comparison. Use **Not applicable**
 when available to find items outside the comparison.
 
@@ -229,7 +231,8 @@ Inspection and comparison read files without opening, signing in or activating c
 
 **Review** collects shortlisted and reviewed findings for this pair and
 repository. Marks stay in the browser for this local app address when storage
-is available. **History** compares the last two reads in this tab for each
+is available. A reviewed item returns to **To review** when a later read finds
+different content. **History** compares the last two reads in this tab for each
 profile and repository. Use **Refresh setups** for a second read. History
 tracks inventory names, types, scopes and read statuses. Unchanged inventory
 doesn't establish that file contents or values stayed the same.

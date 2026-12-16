@@ -84,6 +84,7 @@ function Overview({
   const changed = differences.filter((r) => !only(r)).length;
   const n = differences.length,
     unknown = count('cannot-compare'),
+    missing = count('missing'),
     matches = count('matches');
   const groups = new Set(differences.map((r) => r.group)).size;
   let headline = searching ? 'No differences in these results' : 'No differences found in this read';
@@ -105,6 +106,7 @@ function Overview({
         ) : (
           <>
             {changed} changed · {n - changed} on one side · {count('same')} matched{unknown > 0 && ' · ' + unknown + ' unclear'}
+            {missing > 0 && ' · ' + missing + ' missing from both'}
             <span className="sr-only">
               {setupSides.map((s) => (
                 <span key={s}>
@@ -139,7 +141,7 @@ export default function SetupComparisonWorkspace({
   const nodes = useMemo(() => mapNodes(groups, data), [groups, data]);
   const mixed = !!data.separate;
   const filters: Result[] = mixed ? ['matches', 'one-side', 'other'] : ['different', 'same', 'cannot-compare'];
-  if (rows.some((r) => r.filter === 'not-applicable')) filters.push('not-applicable');
+  for (const f of ['not-applicable', 'missing'] as const) if (rows.some((r) => r.filter === f)) filters.push(f);
   const target = focus && rows.filter((r) => r.group === focus.group && r.name === focus.name);
   const initial = target?.find((r) => r.scope === focus?.scope) ?? target?.[0];
   const [explicitFilter, setExplicitFilter] = useState(false);
@@ -183,10 +185,13 @@ export default function SetupComparisonWorkspace({
   const narrowed = (r: Finding, key: string) => key === 'any' || (key === 'changed' ? !only(r) : only(r) === key);
   const ranked = subset.filter((r) => narrowed(r, refine)).sort(compare);
   const grouped = mixed || filter === 'all' || grid || Object.keys(open).length > 0;
+  // Keep an empty category between vendors so its reading limits stay visible.
+  const keepEmpty = (id: string) => mixed && filter === 'all' && !needle && (!category || category === id);
+  const position = (g: { rows: Finding[] }) => (g.rows.length ? ranked.indexOf(g.rows[0]!) : ranked.length);
   const visible = groups
     .map((g) => ({ ...g, rows: ranked.filter((r) => r.group === g.id) }))
-    .filter((g) => g.rows.length)
-    .sort((a, b) => ranked.indexOf(a.rows[0]!) - ranked.indexOf(b.rows[0]!));
+    .filter((g) => g.rows.length || keepEmpty(g.id))
+    .sort((a, b) => position(a) - position(b));
   const list = grouped && (filter === 'all' || grid) ? visible.flatMap((g) => g.rows) : ranked;
   const current = list.find((r) => r.id === selected) ?? list[0];
   const examples = rows.filter((r) => (mixed ? r.kind === 'skill' : r.filter === 'different')).sort((a, b) => rank(a) - rank(b));
@@ -521,9 +526,13 @@ export default function SetupComparisonWorkspace({
                   description={plural(g.rows.length, 'item')}
                   onToggle={() => setOpen({ ...open, [g.id]: !isOpen(g.id) })}
                 >
-                  <ul className={grid ? 'tiles' : ''}>{g.rows.map(result)}</ul>
+                  {g.rows.length ? (
+                    <ul className={grid ? 'tiles' : ''}>{g.rows.map(result)}</ul>
+                  ) : (
+                    <p className="setup-compare-notice hint">No items were observed in this category.</p>
+                  )}
                   {data.separate && (
-                    <details className="setup-compare-group-coverage">
+                    <details className="setup-compare-group-coverage" open={!g.rows.length || undefined}>
                       <summary>Category reading limits</summary>
                       {setupSides.map((side) => (
                         <p key={side} className="hint">
@@ -536,7 +545,7 @@ export default function SetupComparisonWorkspace({
                 </SetupCategoryGroup>
               ))
             )}
-            {!list.length && (
+            {!visible.length && (
               <div className="empty">Nothing matches this view. {!query && <Button onClick={clear}>Clear filters</Button>}</div>
             )}
           </div>
@@ -638,7 +647,9 @@ function Tour(props: React.ComponentProps<typeof Inspector>) {
       title="Walk me through it"
       className="comparison comparison-dialog tour"
       onKeyDown={(e) => {
-        if (e.target instanceof HTMLElement && e.target.closest('textarea,input,select')) return;
+        // React also delivers keys from dialogs opened inside this one.
+        if (!(e.target instanceof Element) || e.target.closest('[role=dialog]') !== e.currentTarget) return;
+        if (e.target.closest('textarea,input,select')) return;
         const delta = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
         const row = props.list[props.list.indexOf(props.current!) + delta];
         if (delta && row) {

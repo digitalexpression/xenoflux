@@ -58,7 +58,7 @@ function reportData(
       if (reveal && row.group === 'settings' && safeSettings.get(row.name)?.test(row.values[s])) return row.values[s];
       return observed(row, s) ? 'Present' : 'Not verified';
     });
-    const state = row.kind === 'content' ? row.item.exactState : row.kind === 'skill' ? 'Exact names only' : 'Separate record';
+    const state = missingBoth(row) ? 'missing' : row.kind === 'content' ? row.item.exactState : row.kind === 'skill' ? 'Exact names only' : 'Separate record';
     const scopeName = row.scope.split(' · ')[0] ?? '';
     const evidence = [
       state,
@@ -66,7 +66,7 @@ function reportData(
     ]
       .filter(Boolean)
       .join(' · ');
-    return { title, side, status: status(row), evidence, note: mark.done ? 'Reviewed' : 'Open', saved: mark.star };
+    return { title, side, status: status(row), evidence, note: mark.done ? 'Reviewed' : mark.changed ? 'Changed since review' : 'Open', saved: mark.star };
   });
   const note = [
     simulated ? 'Simulated data.' : '',

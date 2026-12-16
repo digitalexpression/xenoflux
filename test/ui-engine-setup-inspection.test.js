@@ -217,3 +217,25 @@ test('setup GET routes preserve qualified profile names and repository context',
   assert.equal(mixed.project, f.root);
   assert.ok(mixed.separate.a.groups.length && mixed.separate.b.groups.length);
 });
+
+test('setup revisions change with what was read, follow the profile when sides swap and never cover withheld values', async t => {
+  const f = await fixture(t), a = f.profiles.codex;
+  const read = async (left, right) => {
+    const view = await f.provider.setupComparison({ a: left, b: right, fresh: '1' });
+    return name => view.groups.flatMap(group => group.items).find(item => item.name === name && item.scope === 'Profile').revision;
+  };
+  const first = await read(a.name, 'Default'), again = await read(a.name, 'Default'), swapped = await read('Default', a.name);
+  for (const name of ['model', 'AGENTS.md', 'example']) {
+    assert.match(first(name).a, /^[0-9a-f]{64}$/);
+    assert.deepEqual(again(name), first(name));
+    assert.deepEqual(swapped(name), { a: first(name).b, b: first(name).a });
+  }
+  await put(join(a.home, 'skills/example/extra.txt'), 'Changed resource.');
+  await put(join(a.home, 'AGENTS.md'), 'Read the new instructions.');
+  const changed = await read(a.name, 'Default');
+  for (const name of ['AGENTS.md', 'example']) assert.notEqual(changed(name).a, first(name).a);
+  assert.deepEqual(changed('model'), first('model'));
+  const revision = value => items(presentSetupInventory({ resources: [{ id: 'x', category: 'config', name: 'token', scope: 'profile',
+    status: 'present', valueStatus: 'redacted', value }] }))[0].revision;
+  assert.equal(revision('one'), revision('two'));
+});

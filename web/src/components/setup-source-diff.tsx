@@ -134,6 +134,8 @@ function LinePanel({
   );
 }
 
+const maxLines = 500,
+  maxCharacters = 30000;
 function Scratchpad({ profiles }: { profiles: SetupProfiles }) {
   const [inputs, setInputs] = useState({ a: '', b: '' });
   const [lines, setLines] = useState<Line[]>();
@@ -142,7 +144,7 @@ function Scratchpad({ profiles }: { profiles: SetupProfiles }) {
     const split = (s: string) => (s ? s.split('\n') : []);
     const a = split(inputs.a),
       b = split(inputs.b);
-    if (Math.max(a.length, b.length) > 500) {
+    if (Math.max(a.length, b.length) > maxLines || Math.max(inputs.a.length, inputs.b.length) > maxCharacters) {
       setError(true);
       return;
     }
@@ -157,7 +159,6 @@ function Scratchpad({ profiles }: { profiles: SetupProfiles }) {
             Text {side.toUpperCase()}
             <textarea
               className="input font-mono"
-              maxLength={30000}
               rows={7}
               value={inputs[side]}
               spellCheck={false}
@@ -171,7 +172,7 @@ function Scratchpad({ profiles }: { profiles: SetupProfiles }) {
         ))}
       </div>
       <small>Up to 500 lines and 30,000 characters per side.</small>
-      {error && <p role="alert">Use 500 lines or fewer on each side.</p>}
+      {error && <p role="alert">Use 500 lines and 30,000 characters or fewer on each side. Nothing was compared.</p>}
       <div className="tools">
         <Button variant="primary" onClick={compare}>
           Compare text

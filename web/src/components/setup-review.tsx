@@ -6,10 +6,14 @@ import { setupSides, type SetupProfiles } from './setup-comparison-layout';
 import { categories, only, plural, sourcesFor, status, type Finding } from './setup-findings';
 import { Button } from './ui/button';
 
-type Mark = { star?: boolean; done?: boolean };
+/** `changed` means the item was reviewed, then a later read found something else. */
+type Mark = { star: boolean; done: boolean; changed: boolean };
+type Saved = { star?: boolean; reviewed?: string };
+type Identity = { key: string; revision: string };
 export type Review = {
   mark: (row: Finding) => Mark;
-  toggle: (row: Finding, flag: keyof Mark) => void;
+  toggle: (row: Finding, flag: 'star' | 'done') => void;
+  ready: boolean;
   persistent: boolean;
 };
 
@@ -19,80 +23,108 @@ async function digest(parts: unknown[]) {
   return Array.from(new Uint8Array(result), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+/** What one side showed: the engine's digest when there is one, otherwise the displayed value. */
+function revisionOf(row: Finding, side: Side) {
+  if (row.kind === 'content') return row.item.revision?.[side] ?? row.values[side];
+  if (row.kind === 'skill') return row.sources[side].map((s) => s.revision ?? s.status).sort();
+  return row.side === side ? (row.item.revision ?? row.item.status) : '';
+}
+function parse(text: string | null): Saved {
+  const [star, reviewed] = (text ?? '').split(':');
+  return { star: star === 's', reviewed: reviewed || undefined };
+}
+function format({ star, reviewed }: Saved) {
+  return (star ? 's' : '') + ':' + (reviewed ?? '');
+}
+
 export function useReview(rows: Finding[], profiles: SetupProfiles, repo: string, simulated: boolean): Review {
-  const [marks, setMarks] = useState<Record<string, Mark>>({});
+  const [saved, setSaved] = useState<Record<string, Saved>>({});
   const [persistent, setPersistent] = useState(false);
-  const [storageKeys, setStorageKeys] = useState(new Map<string, string>());
+  const [identities, setIdentities] = useState(new Map<string, Identity>());
   const a = setupLabel(profiles.a),
     b = setupLabel(profiles.b);
   useEffect(() => {
     let live = true;
     const pair = { a, b };
-    async function read() {
+    async function identify() {
       const prefix = 'xfx.review.' + (await digest([simulated, repo, ...[a, b].sort()])) + '.';
-      const entries = await Promise.all(
+      return Promise.all(
         rows.map(async (row) => {
-          const origins = setupSides
-            .map((side) => {
-              const sources =
-                row.kind === 'content'
-                  ? sourcesFor(row, side).map((s) => s.where)
-                  : row.kind === 'skill'
-                    ? row.sources[side].map((s) => s.id)
-                    : row.side === side
-                      ? [row.item.id]
-                      : [];
-              return [pair[side], ...sources.sort()];
-            })
-            .sort(([x], [y]) => (x! < y! ? -1 : 1));
-          const key = prefix + (await digest([row.group, row.name, row.scope, origins, only(row) && pair[only(row)!]]));
-          return [row.id, key] as const;
+          // Sort by profile so swapping sides keeps the same mark.
+          const bySide = <T,>(read: (side: Side) => T) =>
+            setupSides.map((side) => [pair[side], read(side)] as const).sort(([x], [y]) => (x < y ? -1 : 1));
+          const origins = bySide((side) =>
+            (row.kind === 'content'
+              ? sourcesFor(row, side).map((s) => s.where)
+              : row.kind === 'skill'
+                ? row.sources[side].map((s) => s.id)
+                : row.side === side
+                  ? [row.item.id]
+                  : []
+            ).sort(),
+          );
+          const owner = only(row);
+          const key = prefix + (await digest([row.group, row.name, row.scope, origins, owner && pair[owner]]));
+          return [row.id, { key, revision: await digest([key, bySide((side) => revisionOf(row, side))]) }] as const;
         }),
       );
-      if (!live) return;
-      const keys = new Map(entries);
-      const saved = new Map(entries.map(([id, key]) => [id, localStorage.getItem(key)]));
-      setMarks(
-        Object.fromEntries(entries.map(([id]) => [id, { star: saved.get(id)?.includes('s'), done: saved.get(id)?.includes('d') }])),
-      );
-      setStorageKeys(keys);
-      setPersistent(true);
     }
-    read().catch(() => {
-      if (live) setPersistent(false);
-    });
+    async function read() {
+      let entries: (readonly [string, Identity])[];
+      let stored: Record<string, Saved> | undefined;
+      try {
+        entries = await identify();
+        stored = Object.fromEntries(entries.map(([, { key }]) => [key, parse(localStorage.getItem(key))]));
+      } catch {
+        // Without browser storage, marks last for this page only.
+        entries = entries! ?? rows.map((row) => [row.id, { key: row.id, revision: 'page' }] as const);
+      }
+      if (!live) return;
+      setIdentities(new Map(entries));
+      if (stored) setSaved(stored);
+      setPersistent(!!stored);
+    }
+    void read();
     return () => {
       live = false;
     };
   }, [rows, a, b, repo, simulated]);
-  const mark = (row: Finding) => marks[row.id] ?? {};
-  function toggle(row: Finding, flag: keyof Mark) {
-    const next = { ...mark(row), [flag]: !mark(row)[flag] };
-    setMarks({ ...marks, [row.id]: next });
-    const key = storageKeys.get(row.id);
-    if (!key || !persistent) return;
+  function mark(row: Finding): Mark {
+    const identity = identities.get(row.id);
+    const { star, reviewed } = (identity && saved[identity.key]) ?? {};
+    return { star: !!star, done: !!reviewed && reviewed === identity?.revision, changed: !!reviewed && reviewed !== identity?.revision };
+  }
+  function toggle(row: Finding, flag: 'star' | 'done') {
+    const identity = identities.get(row.id);
+    if (!identity) return;
+    const { key, revision } = identity;
+    const last = saved[key] ?? {};
+    const next = flag === 'star' ? { ...last, star: !last.star } : { ...last, reviewed: last.reviewed === revision ? undefined : revision };
+    setSaved({ ...saved, [key]: next });
+    if (!persistent) return;
     try {
-      if (next.star || next.done) localStorage.setItem(key, (next.star ? 's' : '') + (next.done ? 'd' : ''));
+      if (next.star || next.reviewed) localStorage.setItem(key, format(next));
       else localStorage.removeItem(key);
     } catch {
       setPersistent(false);
     }
   }
-  return { mark, toggle, persistent };
+  return { mark, toggle, persistent, ready: identities.size > 0 };
 }
 
 export function MarkButtons({ review, row }: { review: Review; row: Finding }) {
-  const { star, done } = review.mark(row);
+  const { star, done, changed } = review.mark(row);
   return (
     <div className="tools marks">
-      <Button aria-pressed={!!star} onClick={() => review.toggle(row, 'star')}>
+      <Button aria-pressed={star} disabled={!review.ready} onClick={() => review.toggle(row, 'star')}>
         <Bookmark size={15} />
         {star ? 'Shortlisted' : 'Shortlist'}
       </Button>
-      <Button aria-pressed={!!done} onClick={() => review.toggle(row, 'done')}>
+      <Button aria-pressed={done} disabled={!review.ready} onClick={() => review.toggle(row, 'done')}>
         <CircleCheck size={15} />
         {done ? 'Reviewed' : 'Mark reviewed'}
       </Button>
+      {changed && <small>Changed since your review</small>}
     </div>
   );
 }
@@ -113,8 +145,8 @@ export function ReviewPanel({
   const [filter, setFilter] = useState('My items');
   const done = rows.filter((r) => review.mark(r).done).length;
   const items = rows.filter((row) => {
-    const { star, done } = review.mark(row);
-    return filter === 'My items' ? star || done : filter === 'Shortlist' ? star : filter === 'Reviewed' ? done : !done;
+    const { star, done, changed } = review.mark(row);
+    return filter === 'My items' ? star || done || changed : filter === 'Shortlist' ? star : filter === 'Reviewed' ? done : !done;
   });
   const next = rows.find((row) => !review.mark(row).done);
   return (

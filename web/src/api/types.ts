@@ -104,6 +104,8 @@ export interface SetupItem {
   label: ComparisonLabel;
   exactState: ExactState;
   exactText: string;
+  /** Opaque digest of what was read on each side. */
+  revision?: Record<Side, string>;
   reason?: string;
   summary: SummaryPart[];
   detail: {
@@ -124,7 +126,7 @@ export interface SetupChoice {
 export interface SetupOptions { choices: SetupChoice[]; warnings: string[] }
 export interface SetupSourceFile { path: string; status: string; preview: string | null; note: string | null }
 export interface SetupSourceItem {
-  id: string; name: string; category: string; scope: string; origin: string; status: string;
+  id: string; name: string; category: string; scope: string; origin: string; status: string; revision?: string;
   value: string | null; valueStatus: string; note: string;
   sources: { where: string; scope: string; status: string }[];
   facts: Fact[]; files: SetupSourceFile[];

@@ -2,6 +2,7 @@ import { useId, useLayoutEffect, useRef, useState } from 'react';
 import {
   ArrowUpRight,
   ChevronDown,
+  CircleDashed,
   CircleHelp,
   Equal,
   EqualNot,
@@ -22,6 +23,7 @@ import {
   observed,
   plural,
   rank,
+  reading,
   status,
   type Finding,
   type FindingGroup,
@@ -80,7 +82,7 @@ function Crystal({ diamond }: { diamond: boolean }) {
   );
 }
 
-type Node = { id: string; label: string; rows: Finding[]; counts: Record<Side, number> };
+type Node = { id: string; label: string; rows: Finding[]; counts: Record<Side, number>; unread: Record<Side, number> };
 function caption(rows: Finding[], mixed: boolean) {
   if (!rows.length) return 'No results';
   for (const [filter, label] of mixed
@@ -94,6 +96,7 @@ function caption(rows: Finding[], mixed: boolean) {
         ['cannot-compare', 'unclear'],
         ['same', 'same'],
         ['not-applicable', 'N/A'],
+        ['missing', 'missing'],
       ]) {
     const n = rows.filter((r) => r.filter === filter).length;
     if (n) return n + ' ' + label;
@@ -166,9 +169,13 @@ export function mapNodes(groups: FindingGroup[], data: SetupComparison): Node[] 
     const amount = (side: Side) =>
       data.separate && id === 'skills'
         ? rows.filter((r) => observed(r, side)).length
-        : (data.observations?.[side].filter((r) => r.group === id && r.status !== 'missing').length ??
+        : (data.observations?.[side].filter((r) => r.group === id && reading(r.status) === 'read').length ??
           rows.filter((r) => observed(r, side)).length);
-    return { id, label: names.get(id)!, rows, counts: { a: amount('a'), b: amount('b') } };
+    const unread = (side: Side) =>
+      data.separate && id === 'skills'
+        ? rows.filter((r) => r.kind === 'skill' && r.sources[side].length && !observed(r, side)).length
+        : (data.observations?.[side].filter((r) => r.group === id && reading(r.status) === 'unread').length ?? 0);
+    return { id, label: names.get(id)!, rows, counts: { a: amount('a'), b: amount('b') }, unread: { a: unread('a'), b: unread('b') } };
   });
 }
 export type PairChange = (a: SetupSelection, b: SetupSelection) => void;
@@ -251,6 +258,7 @@ export function ConnectionMap({
               other: FileText,
               'cannot-compare': CircleHelp,
               'not-applicable': Info,
+              missing: CircleDashed,
             }[f];
             const n = rows.filter((r) => r.filter === f).length;
             return (
@@ -301,19 +309,22 @@ export function ConnectionMap({
           );
         })}
         <div className="nodes">
-          {nodes.map(({ id, label, rows, counts }) => {
+          {nodes.map(({ id, label, rows, counts, unread }) => {
             const Icon = categoryIcons[id] ?? FileText;
             const amount = (side: Side) => (
               <span className="amount" data-empty={!counts[side] || undefined} data-side={side}>
                 {counts[side] || '—'}
+                {unread[side] > 0 && <small>{unread[side]} unread</small>}
               </span>
             );
+            const spoken = (side: Side) =>
+              `${setupLabel(profiles[side])} ${counts[side]}${unread[side] ? ` and ${unread[side]} unread` : ''}`;
             return (
               <button
                 className="node"
                 key={id}
                 aria-pressed={category === id}
-                aria-label={`Explore ${label}, ${setupLabel(profiles.a)} ${counts.a}, ${setupLabel(profiles.b)} ${counts.b}, ${caption(rows, mixed)}`}
+                aria-label={`Explore ${label}, ${spoken('a')}, ${spoken('b')}, ${caption(rows, mixed)}`}
                 onMouseEnter={() => setHover(id)}
                 onMouseLeave={() => setHover('')}
                 onFocus={() => setHover(id)}
@@ -370,7 +381,7 @@ export function ConnectionMap({
       <div className="mapfoot spread">
         <span>
           <MousePointerClick size={15} />
-          Counts show observed entries. Choose a category to inspect it.
+          Counts show entries that were read. Choose a category to inspect it.
         </span>
         <button onClick={() => setHelp(true)}>
           <Info size={15} />
@@ -384,7 +395,7 @@ export function ConnectionMap({
         <DialogContent title="How to read the Connection map">
           <p>
             Blue follows the left profile and pink follows the right. Each line connects a profile to a category. The numbers count
-            observed entries on each side. A dash means none were observed.
+            entries read on each side. A dash means none were read. Entries that were found but couldn’t be read are marked unread.
           </p>
           <p>
             {mixed

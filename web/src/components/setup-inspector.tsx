@@ -114,7 +114,7 @@ export function Inspector({
           <h2 className="hint" tabIndex={-1} aria-live="polite">
             {row.name}
           </h2>
-          {item ? <ComparisonBadge label={item.label} exactState={item.exactState} /> : <small>{status(row)}</small>}
+          {item && !missingBoth(row) ? <ComparisonBadge label={item.label} exactState={item.exactState} /> : <small>{status(row)}</small>}
         </div>
         <p className="meta">{item ? item.category + ' · ' + item.scope : row.scope}</p>
         <p className="explanation">{summary(row, profiles)}</p>
@@ -145,7 +145,7 @@ export function Inspector({
           <p>{impact(row)}</p>
           <div className="hint">
             <ScanSearch size={16} />
-            <span>{item?.exactText ?? (row.kind === 'skill' ? 'Exact names only' : 'Separate source')}</span>
+            <span>{missingBoth(row) ? 'No file to compare' : item?.exactText ?? (row.kind === 'skill' ? 'Exact names only' : 'Separate source')}</span>
           </div>
         </section>
         <Lineage key={row.id + level} row={row} rows={rows} profiles={profiles} project={project} expert={expert} />

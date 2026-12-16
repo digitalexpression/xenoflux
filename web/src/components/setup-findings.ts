@@ -1,6 +1,6 @@
 import type { ComparisonLabel, SetupComparison, SetupItem, SetupSourceItem, Side } from '@/api/types';
 
-export type Result = ComparisonLabel | 'matches' | 'one-side' | 'other';
+export type Result = ComparisonLabel | 'missing' | 'matches' | 'one-side' | 'other';
 export type Finding = {
   id: string;
   group: string;
@@ -29,6 +29,7 @@ export const labels = {
   same: 'Same',
   'cannot-compare': 'Could not compare',
   'not-applicable': 'Not applicable',
+  missing: 'Missing from both',
   matches: 'Name matches',
   'one-side': 'One side observed',
   other: 'Other records',
@@ -44,7 +45,10 @@ export function status(row: Finding) {
 export function only(row: Finding) {
   if (row.kind === 'skill') return !row.sources.b.length ? 'a' : !row.sources.a.length ? 'b' : null;
   if (row.kind === 'source') return row.side;
-  return row.item.exactState === 'added' ? 'b' : row.item.exactState === 'removed' ? 'a' : null;
+  // An integration groups several records under one 'changed' state; its evidence keeps the direction.
+  const states = row.item.detail.evidence?.map((r) => r.exactState) ?? [row.item.exactState];
+  if (!states.length) return null;
+  return states.every((s) => s === 'added') ? 'b' : states.every((s) => s === 'removed') ? 'a' : null;
 }
 export function compactValue(row: Finding, side: Side) {
   const value = row.values[side];
@@ -55,11 +59,17 @@ export function compactValue(row: Finding, side: Side) {
 export function sourcesFor(row: Extract<Finding, { kind: 'content' }>, side: Side) {
   return (row.item.detail.evidence ?? [row.item]).flatMap((r) => r.detail.sources.filter((s) => s.side === side || s.side === 'both'));
 }
+const notRead = new Set(['unreadable', 'unsafe', 'unavailable', 'unsupported', 'denied', 'unknown', 'couldn’t be read', 'not known']);
+/** Whether a source status means its contents were read, could not be read, or were not there. */
+export function reading(status: string) {
+  const key = status.toLowerCase();
+  return key === 'missing' ? 'missing' : notRead.has(key) ? 'unread' : 'read';
+}
 export function observed(row: Finding, side: Side) {
-  if (row.kind === 'skill') return row.sources[side].length > 0;
-  if (row.kind === 'source') return row.side === side && row.item.status !== 'missing';
+  if (row.kind === 'skill') return row.sources[side].some((s) => reading(s.status) === 'read');
+  if (row.kind === 'source') return row.side === side && reading(row.item.status) === 'read';
   return (
-    sourcesFor(row, side).some((s) => !/^missing$/i.test(s.status)) ||
+    sourcesFor(row, side).some((s) => reading(s.status) === 'read') ||
     (!row.item.detail.evidence &&
       !row.item.detail.sources.length &&
       ['same', 'different'].includes(row.filter) &&
@@ -97,8 +107,11 @@ const impacts = new Map([
   ['memory', 'This can affect which preferences the assistant remembers between conversations.'],
   ['tools', 'The assistant may have different ways to complete a task.'],
 ]);
+function absent(item: SetupItem) {
+  return item.label === 'same' && item.detail.sources.length > 0 && item.detail.sources.every((s) => s.status === 'missing');
+}
 export function missingBoth(row: Finding) {
-  return row.kind === 'content' && row.item.detail.sources.length > 0 && row.item.detail.sources.every((s) => s.status === 'missing');
+  return row.filter === 'missing';
 }
 export function impact(row: Finding) {
   if (missingBoth(row)) return 'Neither check supplies a rule here. Another source may still do so.';
@@ -172,7 +185,7 @@ export function findings(data: SetupComparison): FindingGroup[] {
         name: item.name,
         group: id,
         scope: item.scope,
-        filter: item.label,
+        filter: absent(item) ? 'missing' : item.label,
         item,
         title: id === 'settings' ? (settings.get(item.name)?.[0] ?? item.name) : item.name,
         values: { a: value(item, 'a'), b: value(item, 'b') },

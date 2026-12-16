@@ -4,7 +4,7 @@ import { ArrowLeftRight, RefreshCw, Users } from 'lucide-react';
 import { apiGet } from '@/api/client';
 import type { SetupChoice, SetupOptions, SetupComparison as View } from '@/api/types';
 import { Loading, LoadError, Page, PageTitle, useInfo } from '@/components/layout';
-import { SimulatedNote, WarningAlert } from '@/components/notices';
+import { ErrorPanel, SimulatedNote, WarningAlert } from '@/components/notices';
 import { SideText } from '@/components/profile';
 import { Button } from '@/components/ui/button';
 import { Dialog, DialogClose, DialogContent } from '@/components/ui/dialog';
@@ -13,7 +13,14 @@ import { setupChoiceKey, setupChoices, setupInspectHref, setupLabel, setupParams
 import { SetupComparisonCoverage } from '@/components/setup-comparison-inventory';
 import { SetupReadingCoverage, setupSides, type SetupProfiles, type SetupResultFocus } from '@/components/setup-comparison-layout';
 
-const SetupComparisonWorkspace = lazy(() => import('@/components/setup-workspace'));
+// The bundle is named by its contents, so a page left open across an update asks for a file that is gone.
+const SetupComparisonWorkspace = lazy(() => import('@/components/setup-workspace').catch(() => ({ default: WorkspaceUnavailable })));
+
+function WorkspaceUnavailable() {
+  return <ErrorPanel title="Couldn’t load the comparison" actions={<Button onClick={() => window.location.reload()}>Reload page</Button>}>
+    Xenoflux may have been updated or stopped since you opened this page.
+  </ErrorPanel>;
+}
 
 export function SetupComparison() {
   const [params, setParams] = useSearchParams();
