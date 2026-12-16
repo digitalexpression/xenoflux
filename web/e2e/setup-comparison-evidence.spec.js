@@ -136,3 +136,41 @@ test('a comparison bundle that cannot load keeps the page and offers a reload', 
   await button(page, 'Reload page').click();
   await expect(page.getByRole('region', { name: 'Connection map' })).toBeVisible();
 });
+
+test('a plugin and MCP server with the same name keep separate review marks', async ({ app, page }) => {
+  const sources = '[mcp_servers.docs]\ncommand = "fixture-server"\n[plugins.docs]\nenabled = true\n';
+  await writeFile(join(app.homes.strict.home, 'config.toml'), config('high', sources));
+  await page.goto(app.origin + pair);
+  const rows = page.getByRole('region', { name: 'Comparison results' }).getByRole('button', { name: /^Different docs Integration/ });
+  await expect(rows).toHaveCount(2);
+  const inspector = page.getByRole('complementary', { name: 'Inspector' });
+  await rows.first().click();
+  await button(inspector, 'Shortlist').click();
+  await button(inspector, 'Mark reviewed').click();
+  await rows.last().click();
+  await expect(button(inspector, 'Shortlist')).toBeEnabled();
+  await expect(button(inspector, 'Mark reviewed')).toBeEnabled();
+  await expect(inspector).not.toContainText('Changed since your review');
+  await rows.first().click();
+  await expect(button(inspector, 'Shortlisted')).toBeVisible();
+  await expect(button(inspector, 'Reviewed')).toBeVisible();
+});
+
+test('a one-sided setting keeps its shortlist and reopens when the other profile adds it', async ({ app, page }) => {
+  const key = 'fixture_setting';
+  await writeFile(join(app.homes.strict.home, 'config.toml'), config('high', key + ' = true\n'));
+  await page.goto(app.origin + pair);
+  const inspector = page.getByRole('complementary', { name: 'Inspector' });
+  const row = page.getByRole('button', { name: /^Different fixture_setting/ });
+  await row.click();
+  await button(inspector, 'Shortlist').click();
+  await button(inspector, 'Mark reviewed').click();
+  await writeFile(join(app.homes.baseline.home, 'config.toml'), config('medium', key + ' = false\n'));
+  await button(page, 'Refresh setups').click();
+  await expect(inspector).toContainText('Changed since your review');
+  await expect(button(inspector, 'Shortlisted')).toBeEnabled();
+  await button(page, 'Swap the two profiles').click();
+  await row.click();
+  await expect(inspector).toContainText('Changed since your review');
+  await expect(button(inspector, 'Shortlisted')).toBeEnabled();
+});

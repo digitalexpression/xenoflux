@@ -104,6 +104,7 @@ export interface SetupItem {
   label: ComparisonLabel;
   exactState: ExactState;
   exactText: string;
+  reviewKey?: string;
   /** Opaque digest of what was read on each side. */
   revision?: Record<Side, string>;
   reason?: string;

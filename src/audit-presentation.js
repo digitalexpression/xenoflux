@@ -5,6 +5,7 @@
 // engine already built.
 import { buildAuditExplanation, freezeAuditComparisonEvidence, gateAuditComparisonDeltas } from './audit-explanation.js';
 import { retainedAuditSelectionOptions } from './audit-selection.js';
+import { resourceKey } from './audit-profile-diff.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { presentAgentMeasurements } from './audit-agent-measurements.js';
@@ -1006,6 +1007,8 @@ export function presentSetupComparison(value, { home } = {}) {
     const valueOf = side => !side ? bucket === 'unavailable' ? 'Not established from the sources read' : 'Not present' : side.valueStatus === 'omitted' ? localValues ? side.note ?? 'Source value could not be included; see evidence limits' : 'Value not shown (not a recognized safe setting)'
       : side.value !== undefined ? localValues && typeof side.value === 'object' ? JSON.stringify(side.value, null, 2) : shortValue(side.value) : side.detail?.files ? side.detail.files.map(file => file.path).join('\n') : side.status === 'present' ? 'Present' : READ_TEXT[side.status] ?? side.status ?? 'Not known';
     const id = setupItemId(resource);
+    const keys = [l && resourceKey(l, value.left?.profile ?? {}), r && resourceKey(r, value.right?.profile ?? {})].filter(Boolean);
+    const reviewKey = keys.length ? createHash('sha256').update(JSON.stringify([...new Set(keys)].sort())).digest('hex') : id;
     const lines = hunkLines(hunks);
     const useDiff = lines.length > 0 && (isFile || hunks.some(h => Array.isArray(h.left) || Array.isArray(h.right)));
     const scopeText = `${SCOPE_TEXT[resource.scope] ?? resource.scope ?? 'Unknown scope'}${resource.provider && resource.scope === 'plugin' ? ` · ${resource.provider}` : ''}`;
@@ -1014,7 +1017,7 @@ export function presentSetupComparison(value, { home } = {}) {
       : READ_TEXT[side.detail?.status] ?? (side.status === 'present' ? 'Present' : side.status);
     const item = {
       id, name: resource.name ?? resource.path ?? 'unnamed', category: resource.category, scope: scopeText, label, exactState: state, exactText: exactStateText(state, names),
-      revision: { a: sourceRevision(l), b: sourceRevision(r) },
+      reviewKey, revision: { a: sourceRevision(l), b: sourceRevision(r) },
       ...(label === 'cannot-compare' ? { reason: resource.reason ?? (state === 'redacted' ? 'Secret values are never compared' : state === 'unavailable' ? 'Couldn’t be read' : 'Not comparable from what was read') } : {}),
       summary: localValues && [l, r].some(side => side?.value && typeof side.value === 'object') && ['identical', 'changed'].includes(state)
         ? [{ text: state === 'identical' ? 'source values match' : 'source values differ' }] : setupSummary(state, resource, names, hunks),

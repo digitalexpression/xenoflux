@@ -1,26 +1,15 @@
-import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
+import { basename, isAbsolute, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { discoverAuditProfile, auditResourceAbsent } from './audit-discovery.js';
 import { auditNativeSession } from './audit-session.js';
 import { compareAuditRuns, auditExitCode } from './audit-report.js';
 import { exportAuditReport, readAuditReport } from './audit-store.js';
 import { auditExperimentCommand, isAuditRecordId, showAuditRecord } from './audit-experiment.js';
-import { comparableAuditResource, compareAuditResourceDetails } from './audit-profile-diff.js';
+import { comparableAuditResource, compareAuditResourceDetails, resourceKey } from './audit-profile-diff.js';
 import { auditSelectionOptions } from './audit-selection.js';
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const plain = value => typeof value === 'string' && value.trim() && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value);
-function resourceKey(resource, profile) {
-  let path = resource.path ?? '';
-  const roots = resource.scope === 'user' ? [[profile.userHome, '$HOME'], [profile.home, '$CODEX_HOME']]
-    : [[profile.home, '$CODEX_HOME'], [profile.userHome, '$HOME']];
-  for (const [root, prefix] of roots) {
-    if (!root) continue;
-    const rel = relative(root, path);
-    if (rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`))) { path = `${prefix}/${rel}`; break; }
-  }
-  return [resource.category, resource.scope, resource.sourceRole ?? '', resource.provider ?? '', path, resource.name].join('\0');
-}
 const comparable = comparableAuditResource;
 export function sameCompleteLocalSkillPackage(left, right, includeSourceValues) {
   return includeSourceValues === true && [left, right].every(item => item?.category === 'skill'

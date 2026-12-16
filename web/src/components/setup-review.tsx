@@ -3,7 +3,7 @@ import { ArrowRight, Bookmark, CircleCheck, FileDown } from 'lucide-react';
 import type { SetupComparison, SetupReading, Side } from '@/api/types';
 import { setupLabel } from './setup-inventory';
 import { setupSides, type SetupProfiles } from './setup-comparison-layout';
-import { categories, only, plural, sourcesFor, status, type Finding } from './setup-findings';
+import { categories, plural, sourcesFor, status, type Finding } from './setup-findings';
 import { Button } from './ui/button';
 
 /** `changed` means the item was reviewed, then a later read found something else. */
@@ -23,10 +23,9 @@ async function digest(parts: unknown[]) {
   return Array.from(new Uint8Array(result), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-/** What one side showed: the engine's digest when there is one, otherwise the displayed value. */
 function revisionOf(row: Finding, side: Side) {
-  if (row.kind === 'content') return row.item.revision?.[side] ?? row.values[side];
-  if (row.kind === 'skill') return row.sources[side].map((s) => s.revision ?? s.status).sort();
+  if (row.kind === 'content') return [row.item.revision?.[side] ?? row.values[side], sourcesFor(row, side).map((s) => s.where).sort()];
+  if (row.kind === 'skill') return row.sources[side].map((s) => [s.id, s.revision ?? s.status]).sort();
   return row.side === side ? (row.item.revision ?? row.item.status) : '';
 }
 function parse(text: string | null): Saved {
@@ -51,22 +50,12 @@ export function useReview(rows: Finding[], profiles: SetupProfiles, repo: string
       const prefix = 'xfx.review.' + (await digest([simulated, repo, ...[a, b].sort()])) + '.';
       return Promise.all(
         rows.map(async (row) => {
-          // Sort by profile so swapping sides keeps the same mark.
-          const bySide = <T,>(read: (side: Side) => T) =>
-            setupSides.map((side) => [pair[side], read(side)] as const).sort(([x], [y]) => (x < y ? -1 : 1));
-          const origins = bySide((side) =>
-            (row.kind === 'content'
-              ? sourcesFor(row, side).map((s) => s.where)
-              : row.kind === 'skill'
-                ? row.sources[side].map((s) => s.id)
-                : row.side === side
-                  ? [row.item.id]
-                  : []
-            ).sort(),
-          );
-          const owner = only(row);
-          const key = prefix + (await digest([row.group, row.name, row.scope, origins, owner && pair[owner]]));
-          return [row.id, { key, revision: await digest([key, bySide((side) => revisionOf(row, side))]) }] as const;
+          const identity = row.kind === 'content' ? row.item.reviewKey ?? row.item.id
+            : row.kind === 'source' ? [pair[row.side], row.item.id] : row.id;
+          const key = prefix + (await digest([row.kind, row.group, identity]));
+          const evidence = setupSides.map((side) => [pair[side], revisionOf(row, side)] as const)
+            .sort(([x], [y]) => (x < y ? -1 : 1));
+          return [row.id, { key, revision: await digest([key, evidence]) }] as const;
         }),
       );
     }
