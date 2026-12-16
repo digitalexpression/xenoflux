@@ -83,6 +83,14 @@ test('mixed clients preserve independent values, package files and state, includ
   const f = await fixture(t), a = f.profiles['claude-code'], b = f.profiles.copilot;
   await put(join(a.home, 'plugins/cache/market/sample/1/.claude-plugin/plugin.json'), { name: 'sample', version: '1.0.0' });
   const view = await f.provider.setupComparison({ a: a.name, aClient: 'claude-code', b: b.name, bClient: 'copilot' });
+  assert.ok(Number.isFinite(Date.parse(view.capturedAt)));
+  for (const side of ['a','b']) {
+    assert.ok(view.observations[side].some(r => r.group === 'skills'));
+    for (const record of view.observations[side]) {
+      assert.deepEqual(Object.keys(record).sort(), ['category', 'group', 'name', 'scope', 'status']);
+    }
+    assert.doesNotMatch(JSON.stringify(view.observations[side]), /fixture-model|Package resource/);
+  }
   assert.equal(view.groups.length, 0);
   assert.deepEqual(view.counts, { same: 0, different: 0, cannotCompare: 0 });
   assert.equal(view.copyHref, undefined);

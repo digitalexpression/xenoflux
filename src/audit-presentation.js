@@ -865,7 +865,7 @@ function setupSummary(state, item, names, hunks) {
     if (l !== undefined && r !== undefined && typeof l !== 'object' && typeof r !== 'object')
       return [{ text: shortValue(l), side: 'a' }, { text: ' → ' }, { text: shortValue(r), side: 'b' }];
     const files = new Set(hunks.map(h => h.path).filter(path => path && path !== 'content' && path !== 'value'));
-    if (files.size) return [{ text: `${files.size} ${files.size === 1 ? 'file' : 'files'} differ` }];
+    if (files.size) return [{ text: `${files.size} ${files.size === 1 ? 'file differs' : 'files differ'}` }];
     const removed = hunks.reduce((n, h) => n + (Array.isArray(h.left) ? h.left.length : 0), 0), added = hunks.reduce((n, h) => n + (Array.isArray(h.right) ? h.right.length : 0), 0);
     if (removed || added) return [{ text: `−${removed}`, side: 'a' }, { text: ' ' }, { text: `+${added}`, side: 'b' }, { text: ' lines' }];
     return [{ text: 'contents differ' }];
@@ -877,7 +877,7 @@ function setupSummary(state, item, names, hunks) {
 const SETUP_NOTE = {
   config: 'This is the configured value. Whether a session used it isn’t known from setup alone; a project setting or launch option can override it.',
   feature: 'This is the configured value. Whether a session used it isn’t known from setup alone.',
-  instruction: 'Instructions differ in what was read. Which instructions a session loads isn’t known from setup alone.',
+  instruction: 'These files show the instructions on disk. They can’t tell us which instructions a session loaded.',
   agent: 'Agent definitions as configured; whether a session used them isn’t known from setup alone.',
   rule: 'Rules as configured; whether Codex enforced them in a session isn’t known from setup alone.',
   skill: 'The whole package was compared, including extra files and permissions, where readable.',
@@ -920,6 +920,15 @@ function integrationItem(key, identity, entries, names) {
 
 function setupItemId(resource) {
   return Buffer.from([resource.category, resource.scope, resource.sourceRole ?? '', resource.provider ?? '', resource.name, resource.path ?? ''].join('\u0000')).toString('base64url');
+}
+
+export function setupObservations(snapshot) {
+  return list(snapshot.resources).map(resource => ({
+    group: SETUP_GROUP.find(([, , matches]) => matches(resource))?.[0] ?? 'other',
+    category: resource.category, name: resource.name ?? 'Unnamed source',
+    scope: SCOPE_TEXT[resource.scope] ?? resource.scope ?? 'Unknown scope',
+    status: resource.status ?? 'unknown',
+  }));
 }
 
 /** One source snapshot, without inferring equivalence or session use. */
@@ -1001,8 +1010,8 @@ export function presentSetupComparison(value, { home } = {}) {
       detail: {
         ...(!useDiff || (localValues && !isFile) ? { values: [{ side: 'a', label: names.a, value: valueOf(l), mono: true }, { side: 'b', label: names.b, value: valueOf(r), mono: true }] } : {}),
         ...(useDiff ? { diff: lines } : {}),
-        note: localValues && resource.category === 'skill' ? 'Package comparison checks full file bytes and file permissions where readable. Text previews have separate size limits; matching files do not prove the skill was loaded or followed.'
-          : localValues && !isFile ? `${resource.sourceRole === 'plugin-cache' ? 'Cached manifest values' : 'Configured source values'} as read on this Mac. Effective overrides, authentication, runtime availability and session use are not established.` : SETUP_NOTE[resource.category] ?? 'Shown as discovered; runtime use isn’t known from setup alone.',
+        note: localValues && resource.category === 'skill' ? 'Xenoflux checks the full contents and permissions of readable files, even when previews are shorter. A match can’t tell you if a session used the skill.'
+          : localValues && !isFile ? `${resource.sourceRole === 'plugin-cache' ? 'Cached manifest values' : 'Configured source values'} on this Mac. Other settings can override these. From files alone, sign-in, runtime availability and session use are not established.` : SETUP_NOTE[resource.category] ?? 'Shown as discovered; runtime use isn’t known from setup alone.',
         sources: [l && { side: 'a', where: tildePath(l.path, home) ?? 'not recorded', scope: SCOPE_TEXT[l.scope] ?? l.scope ?? 'Unknown scope', status: readStatus(l) },
           r && { side: 'b', where: tildePath(r.path, home) ?? 'not recorded', scope: SCOPE_TEXT[r.scope] ?? r.scope ?? 'Unknown scope', status: readStatus(r) }].filter(Boolean),
         facts: [{ label: 'Used by a session', value: 'Not known from setup alone' },

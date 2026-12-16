@@ -134,7 +134,10 @@ export interface SetupInventory { status: string; warnings: string[]; coverage: 
 export interface SetupInspection {
   profile: ProfileRef & { client: ProfileClient }; project: string | null; readAt: string; inventory: SetupInventory;
 }
+export type SetupReading = Pick<SetupSourceItem, 'name' | 'category' | 'scope' | 'status'> & { group: string };
 export interface SetupComparison {
+  capturedAt?: string;
+  observations?: Record<Side, SetupReading[]>;
   a: ProfileRef;
   b: ProfileRef;
   project: string | null;
