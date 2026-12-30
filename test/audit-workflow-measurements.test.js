@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { presentWorkflowMeasurements } from '../src/audit-workflow-measurements.js';
+import { compareUsageScopes } from '../src/audit-usage-presentation.js';
+import { compareAuditRuns } from '../src/audit-report.js';
+import { presentComparison } from '../src/audit-presentation.js';
+import { exportAuditReport, readAuditReport } from '../src/audit-store.js';
 import { nativeUsageAccounting } from '../src/audit-usage.js';
 
 function fixture() {
@@ -102,4 +109,82 @@ test('missing replay or incomplete discovery cannot promote captured counters to
     assert.equal(result.counters.total, 240);
     assert.match(result.usageNote, /not a validated whole-workflow total/);
   }
+});
+
+function measuredPair() {
+  const left = { ...fixture(), id: 'left', status: 'ready', comparisonConditions: { schemaVersion: 1, taskFingerprint: 'a'.repeat(64) } };
+  const right = { ...fixture(), id: 'right', status: 'ready', comparisonConditions: { schemaVersion: 1, taskFingerprint: 'a'.repeat(64) } };
+  right.usage.root.total.inputTokens = 80;
+  right.usage.root.total.totalTokens = 100;
+  delete right.usage.root.total.cacheWriteInputTokens;
+  const ids = { root: '11111111-1111-4111-8111-111111111111', child: '22222222-2222-4222-8222-222222222222' };
+  for (const run of [left, right]) {
+    run.comparisonConditions.baseline = { commit: '1'.repeat(40), tree: '2'.repeat(40) };
+    run.source.threadId = ids.root;
+    for (const [agentId, id] of Object.entries(ids)) {
+      run.usage[id] = run.usage[agentId];
+      delete run.usage[agentId];
+    }
+    for (const row of [...run.turns, ...run.usage.observations]) row.agentId = ids[row.agentId];
+    for (const agent of run.agents) {
+      agent.id = ids[agent.id];
+      agent.parentId = ids[agent.parentId] ?? null;
+    }
+    run.sessionReplay = { ...run.sessionReplay, schemaVersion: 1, kind: 'session-replay',
+      sessions: run.sessionReplay.sessions.map((session, depth) => ({
+        id: ids[session.id], parentId: ids[session.parentId] ?? null, depth, status: 'ready',
+        events: [], limits: [], source: { fingerprint: 'c'.repeat(64) },
+      })) };
+  }
+  return [left, right];
+}
+
+test('preserves verified workflow input differences through export even when another counter is absent', async t => {
+  const [left, right] = measuredPair();
+  const comparison = compareAuditRuns(left, right);
+  const usage = presentComparison(comparison).usageComparison;
+  assert.equal(usage.status, 'comparable', usage.reason);
+  assert.equal(usage.a.counters.input, 200);
+  assert.equal(usage.b.counters.input, 160);
+  assert.equal(usage.b.counters.cacheWrite, null);
+  assert.equal(usage.inputDelta, -40);
+  assert.equal(usage.inputPercentDelta, -20);
+  const directory = await mkdtemp(join(tmpdir(), 'xfx-usage-comparison-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const output = join(directory, 'comparison.audit.json');
+  await exportAuditReport(comparison, { output });
+  right.usage.observations.push({ agentId: 'unowned', turnId: 'later' });
+  assert.deepEqual(presentComparison(await readAuditReport(output)).usageComparison, usage);
+});
+
+test('withholds workflow percentages when coverage, versions, task or output modes cannot be verified', () => {
+  for (const change of [
+    run => { run.sessionReplay.sessions.pop(); },
+    run => { run.usage.observationsOmitted = 1; },
+    run => { run.usage.accounting = nativeUsageAccounting(run.source.version = '0.164.0'); },
+    run => { run.comparisonConditions.taskFingerprint = 'b'.repeat(64); },
+    run => { run.comparisonConditions.baseline.tree = '3'.repeat(40); },
+    run => { delete run.comparisonConditions.baseline; },
+    run => { run.comparisonConditions.requestedTemporary = { outputMode: 'compact' }; },
+  ]) {
+    const [left, right] = measuredPair();
+    change(right);
+    const usage = compareUsageScopes(left, right);
+    assert.notEqual(usage.status, 'comparable');
+    assert.equal(usage.inputDelta, null);
+    assert.equal(usage.inputPercentDelta, null);
+    assert.equal(usage.a.counters.input, 200);
+  }
+});
+
+test('mixed provider scopes preserve measured values without a workflow comparison', () => {
+  const [codex] = measuredPair();
+  const claude = { source: { kind: 'claude-agent-sdk' }, usage: { observations: [{ source: 'claude-sdk-result',
+    scope: 'single-submission', values: { input_tokens: 15, cache_read_input_tokens: 2, output_tokens: 5 } }] } };
+  const usage = compareUsageScopes(codex, claude);
+  assert.equal(usage.status, 'incompatible');
+  assert.equal(usage.a.counters.input, 200);
+  assert.equal(usage.b.counters.uncachedInput, 15);
+  assert.equal(usage.b.counters.input, null);
+  assert.equal(usage.inputPercentDelta, null);
 });

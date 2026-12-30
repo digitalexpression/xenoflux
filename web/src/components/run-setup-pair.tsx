@@ -1,6 +1,6 @@
 import { useId, useState, type ReactNode } from 'react';
 import { ArrowLeftRight, CircleHelp, Columns2, Equal, GitCompareArrows } from 'lucide-react';
-import type { ExecutionSelection, NativeClientId, RunProfileOption, RunRequest, Side } from '@/api/types';
+import type { ExecutionSelection, NativeClientId, RunProfileOption, RunRequest, Side, TemporarySetup } from '@/api/types';
 import { useExecutionCatalog, useExecutionControls } from '@/components/ExecutionFields';
 import { SideText } from '@/components/profile';
 import { Button } from '@/components/ui/button';
@@ -16,8 +16,17 @@ const fields = [
   { id: 'route', label: 'Auto route' },
 ] as const;
 type Field = typeof fields[number]['id'];
-type Setup = { name: string; client?: NativeClientId; execution: ExecutionSelection };
+type Setup = { temporary?: TemporarySetup; name: string; client?: NativeClientId; execution: ExecutionSelection };
 type Pair = Record<Side, Setup>;
+const variations = [
+  { id: 'instructions', label: 'Extra instructions' },
+  { id: 'workflow', label: 'Workflow guidance' },
+  { id: 'outputMode', label: 'Command output' },
+] as const;
+const selectedVariations = (pair: Pair) => variations.filter(({ id }) => pair.a.temporary?.[id] || pair.b.temporary?.[id]);
+const variationChange = (pair: Pair, id: keyof TemporarySetup) =>
+  pair.a.temporary?.[id] === pair.b.temporary?.[id] ? 'same' : 'different';
+
 const differences = {
   same: { label: 'Same', Icon: Equal },
   different: { label: 'Different', Icon: GitCompareArrows },
@@ -44,11 +53,12 @@ function pairedFields(setups: Pair) {
 }
 
 export function runSetupDifferenceCount(setups: Pair) {
-  return pairedFields(setups).filter(field => changeFor(setups, field.id) === 'different').length;
+  return pairedFields(setups).filter(field => changeFor(setups, field.id) === 'different').length
+    + selectedVariations(setups).filter(({ id }) => variationChange(setups, id) === 'different').length;
 }
 
-function SetupGrid({ children }: { children: ReactNode }) {
-  return <div role="table" aria-label="Left and Right setup settings" className="run-paired-grid">
+function SetupGrid({ children, label = 'Left and Right setup settings' }: { children: ReactNode; label?: string }) {
+  return <div role="table" aria-label={label} className="run-paired-grid">
     <div className="run-paired-row run-paired-heading" role="row">
       <span role="columnheader">Field</span>
       <div role="columnheader" data-side="a"><SideText side="a">Left</SideText></div>
@@ -71,12 +81,14 @@ function SetupRow({ label, a, b, change }: { label: string; a: ReactNode; b: Rea
   </div>;
 }
 
-export function RunSetupPair({ setups, selected, profiles, workspace, workspaceEditing, simulated, onProfileChange, onExecutionChange, onSwap }: {
+export function RunSetupPair({ setups, selected, profiles, workspace, workspaceEditing, simulated, onProfileChange, onExecutionChange, onTemporaryChange, onSwap }: {
   setups: Pair; selected: Record<Side, string>; profiles: RunProfileOption[]; workspace: string; workspaceEditing: boolean; simulated?: boolean;
   onProfileChange: (side: Side, key: string) => void; onExecutionChange: (side: Side, value: ExecutionSelection) => void;
+  onTemporaryChange: (side: Side, value?: TemporarySetup) => void;
   onSwap: () => void;
 }) {
   const aId = useId(), bId = useId(), autoLoadHint = useId();
+  const [showTemporary, setShowTemporary] = useState(() => selectedVariations(setups).length > 0);
   const [autoLoadModels, setAutoLoadModels] = useState(() => {
     try { return sessionStorage.getItem(AUTO_LOAD_MODELS) !== 'false'; } catch { return true; }
   });
@@ -110,6 +122,26 @@ export function RunSetupPair({ setups, selected, profiles, workspace, workspaceE
         : <p id={`${id}-details`} className="meta mt-1 wrap-anywhere">{detail}</p> : null}
     </div>;
   };
+  function editVariation(side: Side, key: keyof TemporarySetup) {
+    const current = setups[side].temporary;
+    const label = side === 'a' ? 'Left' : 'Right';
+    const change = (value: string) => {
+      const next = { ...current, [key]: value || undefined };
+      onTemporaryChange(side, Object.values(next).some(Boolean) ? next : undefined);
+    };
+    if (key === 'instructions') return <textarea className="input" rows={3} aria-label={`Extra instructions · ${label}`}
+      value={current?.instructions ?? ''} onChange={event => change(event.target.value)} />;
+    if (key === 'workflow') return <select className="input" aria-label={`Workflow guidance · ${label}`}
+      value={current?.workflow ?? ''} onChange={event => change(event.target.value)}>
+      <option value="">No preference</option><option value="solo">Work solo</option><option value="delegated">Ask to delegate</option>
+    </select>;
+    if (clientOf(setups[side]) !== 'codex') return <span className="hint">Unavailable for this client</span>;
+    return <select className="input" aria-label={`Command output · ${label}`}
+      value={current?.outputMode ?? ''} onChange={event => change(event.target.value)}>
+      <option value="">No override</option><option value="conventional">Conventional</option><option value="compact">Compact</option>
+    </select>;
+  }
+  const hasCodex = clientOf(setups.a) === 'codex' || clientOf(setups.b) === 'codex';
   const values: Record<Field, Record<Side, ReactNode>> = {
     profile: { a: profileSelect('a', aId), b: profileSelect('b', bId) },
     model: { a: a.model, b: b.model }, reasoningEffort: { a: a.effort, b: b.effort },
@@ -127,6 +159,13 @@ export function RunSetupPair({ setups, selected, profiles, workspace, workspaceE
       {pairedFields(setups).map(({ id, label }) => <SetupRow key={id} label={label} a={values[id].a} b={values[id].b} change={changeFor(setups, id)} />)}
       <SetupRow label="Model catalogs" a={a.catalogControls} b={b.catalogControls} />
     </SetupGrid>
+    {!simulated ? <details className="run-paired-note" open={showTemporary} onToggle={event => setShowTemporary(event.currentTarget.open)}>
+      <summary className="text-ui font-medium cursor-pointer">Temporary changes</summary>
+      <p className="hint my-2">Instructions and workflow guidance are appended to this task only. Profiles and project files stay unchanged. Check the report for what the agents actually did.</p>
+      {hasCodex ? <p className="hint mb-2">Command output requires a project wrapper that reads XFX_OUTPUT_MODE in the Codex shell.</p> : null}
+      <SetupGrid label="Temporary changes by side">{variations.filter(({ id }) => id !== 'outputMode' || hasCodex).map(({ id, label }) =>
+        <SetupRow key={id} label={label} a={editVariation('a', id)} b={editVariation('b', id)} change={variationChange(setups, id)} />)}</SetupGrid>
+    </details> : null}
     {!simulated ? <div className="run-paired-note flex flex-col gap-1">
       <label className="flex items-center gap-2 text-ui w-fit">
         <input type="checkbox" checked={autoLoadModels} aria-describedby={autoLoadHint} onChange={event => {
@@ -144,7 +183,7 @@ export function RunSetupPair({ setups, selected, profiles, workspace, workspaceE
 
 export function RunSetupDifferences({ request, profiles }: { request: RunRequest; profiles: Record<Side, string> }) {
   const [hideMatches, setHideMatches] = useState(false);
-  const setup = (side: Side): Setup => ({ name: request[side], client: request.clients?.[side], execution: request.execution?.[side] ?? { reasoningEffort: request.advanced?.reasoningEffort } });
+  const setup = (side: Side): Setup => ({ name: request[side], temporary: request.temporary?.[side], client: request.clients?.[side], execution: request.execution?.[side] ?? { reasoningEffort: request.advanced?.reasoningEffort } });
   const setups = { a: setup('a'), b: setup('b') };
   const shown = pairedFields(setups).filter(field => !hideMatches || changeFor(setups, field.id) !== 'same');
   function cell(side: Side, id: Field) {
@@ -158,8 +197,17 @@ export function RunSetupDifferences({ request, profiles }: { request: RunRequest
       <h2 id="run-setup-differences" className="run-paired-title"><GitCompareArrows size={16} aria-hidden="true" /> Setup differences</h2>
       <label className="flex items-center gap-2 text-ui"><input type="checkbox" checked={hideMatches} onChange={event => setHideMatches(event.target.checked)} /> Hide matches</label>
     </div>
-    <SetupGrid>{shown.map(({ id, label }) => <SetupRow key={id} label={label} a={cell('a', id)} b={cell('b', id)} change={changeFor(setups, id)} />)}</SetupGrid>
-    {!shown.length ? <p className="hint px-3 py-2">The listed settings match.</p> : null}
+    <SetupGrid>{shown.map(({ id, label }) => <SetupRow key={id} label={label} a={cell('a', id)} b={cell('b', id)} change={changeFor(setups, id)} />)}
+      {selectedVariations(setups).map(({ id, label }) => {
+        const change = variationChange(setups, id);
+        const value = (side: Side) => {
+          const field = setups[side].temporary?.[id];
+          return field ? id === 'instructions' ? 'Appended to task' : field : 'No override';
+        };
+        return hideMatches && change === 'same' ? null : <SetupRow key={id} label={label} a={value('a')} b={value('b')} change={change} />;
+      })}
+    </SetupGrid>
+    {!shown.length && !selectedVariations(setups).some(({ id }) => variationChange(setups, id) === 'different') ? <p className="hint px-3 py-2">The listed settings match.</p> : null}
     <p className="meta run-paired-note">Requested settings. Profile defaults and client-specific controls may be unresolved until launch.</p>
   </section>;
 }

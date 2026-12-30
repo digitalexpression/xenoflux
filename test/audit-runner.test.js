@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -8,6 +8,8 @@ import { compareAuditWorkspaceDelta, compareAuditWorkspaceInventory, previewAudi
 import { projectAuditFileInventory } from '../src/audit-file-inventory.js';
 import { renderAudit, auditExitCode } from '../src/audit-report.js';
 import { runAuditProcess } from '../src/audit-process.js';
+import { freezeAuditComparisonEvidence } from '../src/audit-explanation.js';
+import { exportAuditReport, readAuditReport } from '../src/audit-store.js';
 
 const spec = repository => ({ schemaVersion: 1, repository, revision: 'deadbeef', task: 'Inspect the fixture.',
   profiles: [{ name: 'Alpha' }, { name: 'Beta' }], limits: { runMs: 5000, experimentMs: 15000, outputBytes: 4096 },
@@ -110,6 +112,72 @@ test('preview is read-only and blocks unsafe profile access without creating rec
   assert.equal(h.reservations.length, 0);
   assert.equal(h.finalized.size, 0);
   assert.deepEqual(h.probes, ['/private/codex-0']);
+});
+
+test('temporary guidance is sent only to its side after setup and freezes without the instruction text', async t => {
+  const h = await harness(t), captured = [];
+  h.context.capture = async input => {
+    captured.push({ name: input.profile.profileName, task: input.task, outputMode: input.outputMode });
+    await input.onTurn?.({ threadId: 'thread-Alpha', turnId: 'turn-1' });
+    return h.captureFixture(input);
+  };
+  const comparison = spec(h.repository);
+  const guidance = 'Use the smaller helper.\nKeep the existing interface.';
+  comparison.profiles[0].temporary = { instructions: guidance, workflow: 'solo', outputMode: 'compact' };
+  comparison.setup = [{ name: 'prepare', argv: ['true'] }];
+  const report = await runAuditExperiment(h.store, comparison, h.context);
+  assert.equal(report.status, 'complete');
+  assert.deepEqual(captured, [
+    { name: 'Alpha', task: comparison.task + '\n\nInstructions for this side\n\n' + guidance
+      + '\n\nWorkflow guidance for this side\n\nComplete this task yourself. Do not delegate work to subagents.', outputMode: 'compact' },
+    { name: 'Beta', task: comparison.task, outputMode: undefined },
+  ]);
+  assert.ok(h.calls[0].startsWith('check:'));
+  assert.ok(h.calls.indexOf('snapshot:before-task') < h.calls.indexOf('capture:Alpha'));
+  const [a, b] = report.runs;
+  assert.equal(a.comparisonConditions.taskFingerprint, b.comparisonConditions.taskFingerprint);
+  assert.equal(a.comparisonConditions.setupFingerprint, b.comparisonConditions.setupFingerprint);
+  assert.equal(a.temporaryGuidance.delivery, 'turn-acknowledged');
+  assert.equal(b.temporaryGuidance, undefined);
+  const core = freezeAuditComparisonEvidence(a);
+  assert.deepEqual(core.conditions.requestedTemporary, {
+    instructionsFingerprint: snapshotFingerprint(JSON.stringify(guidance)), workflow: 'solo', outputMode: 'compact',
+  });
+  assert.equal(freezeAuditComparisonEvidence({ ...a, comparisonEvidence: core }).fingerprint, core.fingerprint);
+  assert.equal(freezeAuditComparisonEvidence({ ...a, comparisonEvidence: core,
+    comparisonConditions: { ...a.comparisonConditions, requestedTemporary: { workflow: 'delegated' } } }).status, 'unavailable');
+  const { evidencePath } = await exportAuditReport(report, { output: join(h.store.directory, 'comparison.audit.json') });
+  const reopened = await readAuditReport(evidencePath);
+  assert.deepEqual(freezeAuditComparisonEvidence(reopened.runs[0]).conditions.requestedTemporary, core.conditions.requestedTemporary);
+  assert.equal(reopened.runs[0].temporaryGuidance.delivery, 'turn-acknowledged');
+  assert.equal((await readFile(evidencePath, 'utf8')).includes(guidance.split('\n')[0]), false);
+});
+
+test('temporary setup rejects arbitrary settings and does not start output mode on an unsupported runtime', async t => {
+  const h = await harness(t), comparison = spec(h.repository);
+  comparison.profiles[0].temporary = { env: { ARBITRARY: 'value' } };
+  await assert.rejects(() => previewAuditExperiment(h.store, comparison, h.context), /unsupported temporary setup/);
+  h.profiles.get('Alpha').client = 'claude-code';
+  comparison.profiles[0].temporary = { outputMode: 'compact' };
+  const preview = await previewAuditExperiment(h.store, comparison, h.context);
+  assert.equal(preview.status, 'blocked');
+  assert.equal(preview.failures[0].code, 'temporary-output-mode-unsupported');
+  assert.equal((await runAuditExperiment(h.store, comparison, h.context)).status, 'blocked');
+  assert.equal(h.reservations.length, 0);
+  assert.equal(h.calls.length, 0);
+
+  let resolutions = 0;
+  const resolveProfile = h.context.resolveProfile;
+  h.context.resolveProfile = async (store, selection) => {
+    const profile = await resolveProfile(store, selection);
+    if (selection.name === 'Alpha' && ++resolutions === 1) return { ...profile, client: 'codex' };
+    return profile;
+  };
+  const changed = await runAuditExperiment(h.store, comparison, h.context);
+  assert.notEqual(changed.status, 'complete');
+  assert.ok(changed.failures.some(failure => failure.code === 'temporary-output-mode-unsupported'));
+  assert.equal(h.reservations.length, 0);
+  assert.equal(h.calls.length, 0);
 });
 
 test('explicit null time limits reach model capture without creating a timeout', async t => {

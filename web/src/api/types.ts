@@ -319,7 +319,21 @@ export interface SessionInspection {
 }
 export type SessionHarnessEvidence = Pick<SessionInspection, 'settings' | 'turns' | 'skills' | 'compactions' | 'setupHref' | 'mode' | 'coverage'
   | 'contextSamples' | 'outcomeStatus' | 'checkCount' | 'providerEvidence'>;
+export interface CommandOutputEvidence {
+  requestedMode: string; sentMode: string | null; observedMode: string | null;
+  status: 'unknown' | 'deviated'; reason: string; unlinkedCommandResults: number | null;
+  wrapper: { beforeSha256: string | null; taskEndSha256: string | null };
+  originalsRetained: boolean;
+  observations: {
+    id: string; kind: 'native' | 'read'; operation: string | null; mode: string | null;
+    status: 'linked' | 'unknown' | 'deviated'; exitCode: number | null;
+    raw: { bytes: number; sha256: string } | null; returned: { bytes: number; sha256: string } | null;
+    read: { logId: string; first: number | null; last: number | null } | null;
+    native: { agentId: string; turnId: string; itemId: string; sourceLine: number } | null;
+  }[];
+}
 export interface SessionControlsComparison {
+  commandOutput?: Record<Side, CommandOutputEvidence | null>;
   schemaVersion: 1;
   basis: 'retained-evidence';
   requested: { kind: string; label: string; text: string };
@@ -383,6 +397,12 @@ export interface WorkflowMeasurement {
   runnerDurationMs: number | null;
 }
 export interface Report {
+  usageComparison?: {
+    status: 'comparable' | 'incompatible' | 'unavailable';
+    reason: string;
+    a: ReportedUsage | null; b: ReportedUsage | null;
+    inputDelta: number | null; inputPercentDelta: number | null;
+  };
   sessionControls?: SessionControlsComparison;
   sessionHarness?: Record<Side, SessionHarnessEvidence>;
   ref: string;
@@ -460,6 +480,7 @@ export interface ReviewTaskOptions {
   workspaces: ReviewTaskWorkspaceOption[];
   prompt: string;
   implementationPrompt?: string;
+  harnessPrompt?: string;
   includeRecordedContent: boolean;
   defaults: { timeoutMs: number | null };
 }
@@ -486,9 +507,12 @@ export interface ReviewTaskRequest {
   prompt: string;
   includeRecordedContent: boolean;
   implementation?: boolean;
+  implementationReviewId?: string;
+  priorities?: string;
   includeCheckOutput?: boolean;
   timeoutMs: number | null;
 }
+export interface ReviewPacketPreview { packet: string; overlap: ('A' | 'B')[]; limitations: string[] }
 export interface ReviewTaskPreview {
   ready: boolean;
   previewToken: string | null;
@@ -507,7 +531,8 @@ export interface ReviewTaskPreview {
   timeoutMs: number | null;
   inputs: { name: string; path: string; bytes: number; sha256: string; source: string }[];
   contentChoice: string;
-  implementation?: { packet: string; overlap: ('A' | 'B')[]; limitations: string[] };
+  implementation?: ReviewPacketPreview;
+  harness?: ReviewPacketPreview;
   summary: string;
   limits: string[];
   willDo: string[];
@@ -516,6 +541,9 @@ export interface ReviewTaskPreview {
 }
 export interface ReviewTaskSummary {
   id: string; status: ReviewTaskState; createdAt: string; profile: string; summary: string; client?: NativeClientId;
+  stage?: 'implementation' | 'harness';
+  implementationReviewId?: string;
+  canReviewHarness?: boolean;
   execution?: ExecutionSelection; observedModel?: string | null; observedEffort?: string | null;
 }
 export interface ReviewTaskSummaries { tasks: ReviewTaskSummary[] }
@@ -524,6 +552,11 @@ export interface ReviewTaskPendingRequest {
   method: string;
   params: Record<string, unknown>;
   item?: Record<string, unknown> | null;
+}
+export interface ReviewRecommendation<AdditionalVerdict extends string = never> {
+  verdict: 'candidate-1' | 'candidate-2' | 'neither' | 'unclear' | AdditionalVerdict;
+  reason: string;
+  citations: string[];
 }
 export interface ReviewTaskView {
   id: string;
@@ -553,11 +586,14 @@ export interface ReviewTaskView {
   implementation?: {
     packet: string | null;
     limitations: string[];
-    recommendation: {
-      verdict: 'candidate-1' | 'candidate-2' | 'neither' | 'unclear';
-      reason: string;
-      citations: string[];
-    } | null;
+    recommendation: ReviewRecommendation<'both'> | null;
+    note: string;
+  };
+  implementationReviewId?: string;
+  harness?: {
+    packet: string | null;
+    limitations: string[];
+    recommendation: (ReviewRecommendation & { hypotheses: string[]; nextChange: string; inputSavings: 'candidate-1' | 'candidate-2' | null }) | null;
     note: string;
   };
   pendingRequests: ReviewTaskPendingRequest[];
@@ -632,7 +668,27 @@ export interface RunAdvanced {
   checkTimeoutMinutes?: number;
   setup: { name: string; command: string }[];
 }
+export interface TemporarySetup {
+  instructions?: string;
+  workflow?: 'solo' | 'delegated';
+  outputMode?: 'conventional' | 'compact';
+}
+/** Where a draft came from. Reports identify imported sessions, which have no saved inputs. */
+export interface TaskOrigin { run?: string; task?: { id: string; revision: number }; report?: string }
+export interface SavedTask { id: string; revision: number; title: string; repository: string; commit: string; updatedAt: string }
+export interface SavedTasks { tasks: SavedTask[]; unreadable: number }
+export interface TaskNote { kind: string; side?: Side; text: string }
+export interface TaskDraft {
+  source: { kind: 'run' | 'task' | 'sessions'; title: string; savedAt: string | null; href?: string };
+  request: RunRequest;
+  changes: TaskNote[];
+  missing: TaskNote[];
+}
+export interface TaskCommandSuggestion { name: string; command: string; source: string }
+export interface TaskCheckSuggestions { commit: string; checks: TaskCommandSuggestion[]; setup: TaskCommandSuggestion[] }
 export interface RunRequest {
+  origin?: TaskOrigin;
+  temporary?: Partial<Record<Side, TemporarySetup>>;
   clients?: Partial<Record<'a' | 'b', NativeClientId>>;
   execution?: Record<'a' | 'b', ExecutionSelection>;
   task: string;
@@ -647,6 +703,7 @@ export interface RunRequest {
   advanced?: RunAdvanced;
 }
 export interface RunPreview {
+  guidance?: Partial<Record<Side, string>>;
   previewToken: string | null;
   ready: boolean;
   blocked: { title: string; reason: string } | null;
@@ -666,6 +723,8 @@ export interface RunPreview {
 }
 export interface RunStep { text: string; state: 'done' | 'active' | 'waiting' | 'failed' | 'skipped' }
 export interface RunView {
+  retryHref?: string | null;
+  startedFromHref?: string;
   pendingRequests?: (ReviewTaskPendingRequest & { legId: string; side: 'a' | 'b' })[];
   id: string;
   task: string;

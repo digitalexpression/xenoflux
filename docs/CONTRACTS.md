@@ -128,6 +128,15 @@ formats remain unchanged. Copy success does not prove native loading or adherenc
 
 ## Execution, approvals and ownership
 
+Temporary instructions and solo or delegation guidance append to one side's task
+after setup. Bind the shared task and each variation separately. Retain the
+instruction fingerprint in comparison conditions and keep the editable text
+in private inputs. Distinguish prompt submission, a matching Claude result prompt
+ID and a native turn acknowledgment. None establishes adherence or child activity. Count replies submitted through Xenoflux independently from native
+acceptance, client denials and activity outside the app. A missing count is unknown.
+Limit command output overrides to the Codex agent shell and the two supported
+modes. Revalidate profile support before execution.
+
 The coordinator owns admission/lifecycle/durable publication; adapters own client
 protocol/account/event interpretation. Reuse capture, report projection, atomic private
 metadata and `.run-lock` memberships across controllers. Independent jobs have separate
@@ -220,6 +229,15 @@ themselves; keep their exact producer guards and regression controls in the adap
 
 ## Persistence, cancellation and recovery
 
+A saved task pins the committed source and stores editable inputs privately.
+Saving checks the task revision. Restoring leaves the old attempt, reviews and
+evidence untouched. Report missing inputs and known drift. Suggestions have no
+execution authority. Starting a new comparison requires a fresh preview and
+creates its own receipt with any origin link. Losing the link to a saved task
+does not invalidate restored form inputs. Exclude Codex credential refresh from
+task reuse warnings while retaining runtime settings checks. After adding project
+trust, update only matching setup metadata for the same saved revision.
+
 Prepared review input IDs are UUID preview tokens; save frozen report/projection/prompt
 hashes, profile/workspace identity and inclusion choice with owner-only task files.
 Inputs remain authoritative after live reference/source loss. Revalidate their hashes
@@ -234,6 +252,17 @@ reopening. A prompt cannot enforce isolation. Identify reviewer overlap by clien
 and stable profile ID. A substantive recommendation requires sufficient evidence,
 a complete attributed response and references to the task and both candidates
 in the verified input. Reference validation cannot certify reasoning.
+
+Harness review requires a validated implementation response for the same frozen
+comparison. Check that binding at preview and submission. Preserve the earlier
+judgment, bind priorities and setup evidence to a separate input, and keep each
+reviewer's usage outside the compared runs. Require evidence citations, a next
+change and explicit hypotheses for causal explanations. Gate setup selection on
+a favorable implementation judgment and passing checks on verified task-end files.
+Either setup may qualify when the implementation review explicitly accepts both.
+An unclear verdict qualifies neither. Input savings require a matching measured
+direction, comparable scopes and a usage citation, independent of setup selection.
+Keep reviewer prose separate from verified measurements.
 
 Store implementation and setup preferences together with an optional rationale,
 keyed by the ordered comparison evidence. Reject stale revisions. Preferences
@@ -401,6 +430,21 @@ remain outside scope. Clock units/time padding establish neither precision nor o
 Repeated evidence retains planned/selected denominators, missing samples, contradictions
 and task/rubric/recipe compatibility. One pair proves no consistency, causality or winner.
 Do not invent customers, testimonials, benchmark results or native qualification.
+
+Only compare input percentages for verified same-task Codex owned workflows
+with matching starting commits, trees and accounting versions, complete input
+evidence and a positive denominator. Keep individual request, main-agent and query observations scoped
+when comparison is withheld. Output-mode treatments require independent validation
+and suppress comparative input claims.
+
+For command output, match wrapper receipts to unique owned native results by
+operation, exit status and returned bytes. Bind originals to the task-end snapshot
+and retain them privately before cleanup. A follow-up read must reference an
+earlier linked original with matching bytes. Distinct reads count separately.
+Revalidate native IDs, source lines, ownership and exits on reopening.
+Ambiguous, missing or truncated evidence leaves links unknown. Export metadata
+and hashes. A linked receipt alone cannot establish unbiased rendering, exhaustive
+coverage or equal log access.
 
 Keep Claude startup inventory separate from invocation and main-loop counters
 separate from cumulative query usage. Preserve individual Copilot receipts with

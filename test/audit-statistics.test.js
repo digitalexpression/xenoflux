@@ -299,6 +299,16 @@ test('validated workflow token totals survive frozen export and pair only under 
   const receipt = await exportAuditReport(frozen, { output: join(directory, 'workflow.json') });
   const reopened = await readAuditReport(receipt.evidencePath);
   assert.deepEqual(reopened, frozen);
+  for (const requestedTemporary of [{ workflow: 'solo' }, { instructionsFingerprint: 'e'.repeat(64) }, { outputMode: 'compact' }]) {
+    const right = makeRun('wf-b', 'B', 80);
+    right.comparisonConditions.requestedTemporary = requestedTemporary;
+    const trial = compactAuditTrial({ runs: [makeRun('wf-a', 'A', 100), right] }, plan[0]);
+    const series = summarizeAuditSeries({ profiles, spec, plan: [plan[0]], trials: [trial] });
+    const { metrics } = series.comparisons[0];
+    assert.equal(metrics.processElapsedMs.pairedN, 1);
+    assert.equal(metrics['workflow.inputTokens'].delta, requestedTemporary.outputMode ? null : -20);
+    assert.equal(metrics['root.inputTokens'].pairedN, requestedTemporary.outputMode ? 0 : 1);
+  }
   const wrongSource = makeRun('wf-bad', 'A', 7);
   wrongSource.source.kind = 'native-rollout';
   const rejected = compactAuditTrial({ runs: [wrongSource] }, { index: 1, experimentId: 'wf-bad' }).runs[0];

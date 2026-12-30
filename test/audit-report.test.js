@@ -377,6 +377,12 @@ test('compares usage totals from the per-scope totals envelope', () => {
   const right = { ...structuredClone(complete), usage: { status: 'ready', totals: { scope: 'selected-session-only', values: { inputTokens: 12 } } } };
   const result = compareAuditRuns(left, right);
   assert.equal(result.comparison.metrics.inputTokens.delta, -8);
+  assert.equal(result.comparison.metrics.inputTokens.percentDelta, null);
+  right.source.kind = 'native-app-server-v2';
+  const mixed = compareAuditRuns(left, right);
+  assert.equal(mixed.comparison.usage.deltas.inputTokens.left, 20);
+  assert.equal(mixed.comparison.usage.deltas.inputTokens.right, 12);
+  assert.equal(mixed.comparison.usage.deltas.inputTokens.delta, null);
 });
 
 test('compares only source-reported root token totals and preserves per-agent counters without summing', () => {

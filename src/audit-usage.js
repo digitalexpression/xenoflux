@@ -451,8 +451,6 @@ export function assessUsageSequence(input = []) {
   for (const row of observations) {
     if (typeof row.agentId !== 'string' || !row.agentId) { row.disposition = 'unattributed'; continue; }
     const key = `${row.agentId}\0${row.turnId ?? ''}\0${JSON.stringify([row.last, row.total, row.modelContextWindow, row.present, row.malformedFields])}`;
-    if (seen.has(key)) { row.disposition = 'duplicate'; continue; }
-    seen.add(key);
     const prior = previous.get(row.agentId) ?? { turnId: null, total: {} };
     let decreased = false, crossTurn = false, inconsistent = false;
     for (const field of USAGE_FIELDS) {
@@ -475,6 +473,8 @@ export function assessUsageSequence(input = []) {
     if (malformed) row.disposition = 'invalid';
     else if (decreased) row.disposition = crossTurn ? 'reset' : 'regressed';
     else if (inconsistent) row.disposition = 'inconsistent';
+    else if (seen.has(key)) { row.disposition = 'duplicate'; continue; }
+    if (row.disposition === 'accepted') seen.add(key);
     // Missing fields do not erase the prior cumulative value. Once a counter
     // drops, retain the prior baseline so subsequent snapshots stay guarded.
     const next = { turnId: row.turnId ?? prior.turnId, total: { ...prior.total } };

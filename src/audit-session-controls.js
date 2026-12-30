@@ -1,3 +1,5 @@
+import { projectRunCommandOutput } from './audit-command-output.js';
+import { summarizeRunCompletion } from './audit-completion.js';
 import { freezeAuditComparisonEvidence } from './audit-explanation.js';
 
 const list = value => Array.isArray(value) ? value : [];
@@ -89,6 +91,46 @@ export function compareSessionControls(left, right, { conditions } = {}) {
     if (values.some(known)) add(`native-${key}`, name, 'harness', 'requested', values,
       'Retained native configuration request; this does not establish the effective historical policy.', controlComparable);
   }
+  const answers = runs.map(run => Number.isSafeInteger(run.submittedAnswers) && run.submittedAnswers >= 0 ? run.submittedAnswers : null);
+  if (answers.some(known)) add('submitted-answers', 'Answers submitted through Xenoflux', 'harness', 'observed', answers,
+    'Validated replies to native requests, including denials. Client acceptance and actions outside Xenoflux are unknown.');
+  const temporary = cores.map(core => core.conditions?.requestedTemporary);
+  const outputs = runs.map(run => projectRunCommandOutput(run));
+  for (const [field, label] of [['instructionsFingerprint', 'Extra instructions'], ['workflow', 'Workflow guidance'], ['outputMode', 'Command output']]) {
+    const values = temporary.map((request, i) => request?.[field] ?? (cores[i].conditions?.taskFingerprint ? 'No override' : null));
+    if (!temporary.some(request => request?.[field])) continue;
+    add('temporary-' + field, label, 'harness', 'requested', values, field === 'instructionsFingerprint'
+      ? 'SHA-256 of the extra instructions. The task is shared. Matching instructions do not establish adherence.'
+      : 'This request applies only to the selected run.');
+  }
+  if (temporary.some(request => request?.workflow || request?.instructionsFingerprint)) {
+    const delivery = runs.map((run, i) => temporary[i]?.workflow || temporary[i]?.instructionsFingerprint
+      ? run.temporaryGuidance?.delivery : null);
+    add('temporary-sent', 'Task guidance', 'harness', 'sent', delivery.map(state =>
+      ['turn-acknowledged', 'prompt-acknowledged', 'sent'].includes(state) ? 'Included in task' : null),
+    'The submitted prompt included the additions for this side.');
+    add('temporary-delivery', 'Task guidance', 'harness', 'confirmed', delivery.map(state =>
+      state === 'turn-acknowledged' ? 'Task turn acknowledged' : state === 'prompt-acknowledged' ? 'Task prompt acknowledged' : null),
+    'The client acknowledged the task turn or returned a matching prompt ID. Following the guidance is a separate question.');
+  }
+  if (temporary.some(request => request?.workflow)) {
+    const delegation = runs.map(run => {
+      const completed = summarizeRunCompletion(run).delegatedWork;
+      if (completed.state === 'confirmed') return 'Linked agents completed';
+      if (completed.state === 'none-observed') return 'No linked agents observed';
+      if (completed.state === 'unconfirmed' || list(run.agents).some(agent => agent?.parentId != null))
+        return 'Linked agent completion unconfirmed';
+      return null;
+    });
+    add('temporary-delegation', 'Delegated work', 'harness', 'observed', delegation,
+      'Permission or a request to delegate does not establish that a child ran.');
+  }
+  if (outputs.some(Boolean)) {
+    add('output-sent', 'Command output', 'harness', 'sent', outputs.map(output => output?.sentMode),
+      'Only the agent shell receives this override.');
+    add('output-observed', 'Command output', 'harness', 'observed', outputs.map(output => output?.observedMode),
+      'Mode recorded on linked receipts. Other commands may have bypassed the wrapper.');
+  }
   add('selected-skills', 'Selected skill requests', 'harness', 'requested', cores.map(core => core.conditions.selectedSkills?.slice().sort()),
     'Recorded selected skill requests; this does not establish definitions, loading, invocation or historical skill equality.');
   add('observed-model-set', 'Native observed model set', 'model', 'observed', cores.map(core =>
@@ -118,7 +160,7 @@ export function compareSessionControls(left, right, { conditions } = {}) {
     : modelRequest.status === 'different'
       ? { kind: 'model-change-requested', label: 'Model change requested', text: 'The recorded model requests differ. Constancy of the other listed requested controls is unknown or contradicted; full historical harness equivalence is unknown.' }
       : { kind: 'requested-controls', label: 'Requested controls', text: 'The staged rows describe recorded requests. Missing controls remain unknown; requested values do not establish actual execution.' };
-  const harnessChanges = rows.some(row => row.group === 'harness' && row.status === 'different');
+  const harnessChanges = rows.some(row => row.group === 'harness' && row.status === 'different' && row.id !== 'submitted-answers');
   const modelChanges = rows.some(row => row.group === 'model' && row.stage === 'observed' && row.status === 'different');
   const inputChanges = rows.some(row => row.id.startsWith('condition-') && row.status === 'different');
   const recorded = inputChanges
@@ -128,7 +170,8 @@ export function compareSessionControls(left, right, { conditions } = {}) {
     : modelChanges
       ? { kind: 'observed-models-differ', label: 'Observed models differ', text: 'Retained response-stage or complete native observed model evidence differs. This does not establish otherwise equal routes, actors or historical harnesses.' }
       : { kind: 'historical-equivalence-unknown', label: 'Historical equivalence unknown', text: 'The retained evidence does not establish full historical harness, context or cache equality.' };
-  return { schemaVersion: 1, basis: 'retained-evidence', requested, recorded, rows, limits: [
+  return { ...(outputs.some(Boolean) ? { commandOutput: { a: outputs[0], b: outputs[1] } } : {}),
+    schemaVersion: 1, basis: 'retained-evidence', requested, recorded, rows, limits: [
     'Only retained evidence is compared. No current profile, settings, skill, hook, MCP or cache files are read.',
     'Full historical harness, effective context and cache equivalence remain unknown, including when setup fingerprints match.',
     'Imported readContext identifies the reader and never proves the original execution surface.',

@@ -130,7 +130,7 @@ async function retainedContext(store, current, read) {
   const previous = current.report.comparisonConditions;
   if (previous) {
     // These fields describe the actual run, not optional series-level context.
-    for (const key of ['taskFingerprint', 'taskId', 'editableFiles', 'checkRecipes', 'setupFingerprint',
+    for (const key of ['taskFingerprint', 'taskId', 'editableFiles', 'checkRecipes', 'setupFingerprint', 'requestedTemporary',
       'selectedSkills', 'profileOrder', 'trialIndex', 'environment', 'baseline']) {
       if (previous[key] !== undefined && !isDeepStrictEqual(previous[key], joined[key])) throw Error('condition-binding');
     }

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { Link, useLocation, useNavigate, useParams } from 'react-router';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
 import { Check, ChevronRight, Circle, CircleAlert, Columns2, CornerDownRight, FilePenLine, ListChecks, Minus, Play, ShieldCheck } from 'lucide-react';
 import { ApiError, apiGet, apiPost } from '@/api/client';
 import type { ExecutionSelection, ReviewTaskDecision, RunAdvanced, RunOptions, RunPreview, RunProfileOption, RunRequest, RunView } from '@/api/types';
@@ -9,16 +9,13 @@ import { Loading, LoadError, Page, PageTitle, useInfo } from '@/components/layou
 import { ErrorPanel, InfoNotice, SimulatedNote, WarningAlert } from '@/components/notices';
 import { ProfileChip, SideText } from '@/components/profile';
 import { RunSetupDifferences, RunSetupPair, runProfileKey, runSetupDifferenceCount } from '@/components/run-setup-pair';
+import { CheckSuggestions, CriteriaDraft, RestoreTask, SavedTaskList, SaveTask, TaskSource } from '@/components/saved-tasks';
 import { Button } from '@/components/ui/button';
 import { useResource } from '@/lib/useResource';
 import { cn } from '@/lib/cn';
+import { clearDraft, loadDraft, saveDraft } from '@/lib/run-draft';
 
-const DRAFT = 'xenoflux-run-draft';
 function notifyInfoChanged() { window.dispatchEvent(new Event('xenoflux-info-changed')); }
-function loadDraft(): RunRequest | null {
-  try { const value = sessionStorage.getItem(DRAFT); return value ? JSON.parse(value) as RunRequest : null; } catch { return null; }
-}
-function saveDraft(request: RunRequest) { try { sessionStorage.setItem(DRAFT, JSON.stringify(request)); } catch { /* the draft is a convenience only */ } }
 
 function defaultRepository(repositories: RunOptions['repositories'], profiles: (RunProfileOption | undefined)[]) {
   return repositories.find(({ path }) => profiles.every(profile => profile?.boundRepositories?.includes(path) ?? true));
@@ -52,15 +49,24 @@ function NotInThisBuild() {
 
 export function RunNew() {
   const info = useInfo();
+  const [params] = useSearchParams();
+  const [generation, setGeneration] = useState(0);
   if (!info?.features.runs) return <NotInThisBuild />;
-  return <RunForm />;
+  const from = params.get('from') ?? undefined, savedTask = params.get('task') ?? undefined;
+  if (from || savedTask) return <Page current="compare" title="Run a new task">
+    <PageTitle breadcrumb={[{ label: 'Comparisons', to: '/comparisons' }, { label: 'Run a new task' }]} title="Run a new task" />
+    <RestoreTask key={from ?? savedTask} from={from} task={savedTask} />
+  </Page>;
+  return <RunForm key={generation} onClear={() => { clearDraft(); setGeneration(value => value + 1); }} />;
 }
 
-function RunForm() {
+function RunForm({ onClear }: { onClear: () => void }) {
   const navigate = useNavigate();
   const location = useLocation();
   const options = useResource(() => apiGet<RunOptions>('/api/runs/new'), 'run-options');
   const draft = loadDraft();
+  const [restoredFrom] = useState(draft?.origin);
+  const [origin, setOrigin] = useState(draft?.origin);
   const [task, setTask] = useState(draft?.task ?? '');
   const [criteria, setCriteria] = useState(draft?.criteria ?? '');
   const [files, setFiles] = useState(() => draft?.fileRulesFormat === 'lines' ? draft.files : draft?.files.replaceAll(',', '\n') ?? '');
@@ -68,6 +74,7 @@ function RunForm() {
   const [a, setA] = useState(draft?.a ? runProfileKey({ name: draft.a, client: draft.clients?.a }) : '');
   const [b, setB] = useState(draft?.b ? runProfileKey({ name: draft.b, client: draft.clients?.b }) : '');
   const inherited: ExecutionSelection = { reasoningEffort: draft?.advanced?.reasoningEffort || undefined };
+  const [temporary, setTemporary] = useState<NonNullable<RunRequest['temporary']>>(draft?.temporary ?? {});
   const [execution, setExecution] = useState(draft?.execution ?? { a: inherited, b: inherited });
   const [repository, setRepository] = useState(draft?.repository ?? '');
   const repositoryEdited = useRef(false);
@@ -86,7 +93,8 @@ function RunForm() {
   const ids = { task: useId(), criteria: useId(), files: useId(), repo: useId(), commit: useId(), taskError: useId(), advanced: useId(), repos: useId() };
   const data = options.data;
   useEffect(() => {
-    if (!data) return;
+    // Restored inputs never fall back to another profile or repository.
+    if (!data || restoredFrom) return;
     const ready = data.profiles.filter(p => p.ready).map(runProfileKey);
     const defaultA = ready[0] || '', defaultB = ready[1] || defaultA;
     setA(current => current || defaultA);
@@ -109,8 +117,8 @@ function RunForm() {
   const hasNetworkToggle = [left, right].some(profile => profile && profile.client !== 'claude-code');
   const hasClaude = [left, right].some(profile => profile?.client === 'claude-code');
   const setups = {
-    a: { name: left?.name ?? a, client: left?.client, execution: execution.a },
-    b: { name: right?.name ?? b, client: right?.client, execution: execution.b },
+    a: { name: left?.name ?? a, client: left?.client, execution: execution.a, temporary: temporary.a },
+    b: { name: right?.name ?? b, client: right?.client, execution: execution.b, temporary: temporary.b },
   };
   const differences = runSetupDifferenceCount(setups);
   const autonomousAvailable = allowsAutonomous(left?.client, execution.a.permissionMode) && allowsAutonomous(right?.client, execution.b.permissionMode);
@@ -122,19 +130,24 @@ function RunForm() {
     setRepository(path);
     setRepositoryError(false);
     setExecution({ a: {}, b: {} });
+    setTemporary({});
     const match = data?.repositories.find(item => item.path === path.trim());
     setCommit(match?.commit ?? 'HEAD');
   }
   function currentDraft(): RunRequest {
     const clients = { a: left?.client, b: right?.client };
-    return { task, criteria, files, fileRulesFormat, a: left?.name ?? a, b: right?.name ?? b,
+    return { ...(origin ? { origin } : {}), ...(temporary.a || temporary.b ? { temporary } : {}), task, criteria, files, fileRulesFormat, a: left?.name ?? a, b: right?.name ?? b,
       ...(clients.a || clients.b ? { clients } : {}), repository: repository.trim(), commit, checks, execution,
       advanced: { ...(advanced ?? defaultAdvanced()), autonomous: approvals === 'autonomous', approvalsDefault } };
   }
+  function validSource() {
+    if (!task.trim()) { setTaskError(true); document.getElementById(ids.task)?.focus(); return false; }
+    if (!data?.simulated && !repository.trim().startsWith('/')) { setRepositoryError(true); document.getElementById(ids.repo)?.focus(); return false; }
+    return true;
+  }
   function submit(event: React.FormEvent) {
     event.preventDefault();
-    if (!task.trim()) { setTaskError(true); document.getElementById(ids.task)?.focus(); return; }
-    if (!data?.simulated && !repository.trim().startsWith('/')) { setRepositoryError(true); document.getElementById(ids.repo)?.focus(); return; }
+    if (!validSource()) return;
     const request = currentDraft();
     saveDraft(request);
     navigate('/runs/new/review', { state: request });
@@ -156,6 +169,7 @@ function RunForm() {
       {data?.simulated ? <SimulatedNote>Runs are simulated; no model task starts and no files are copied.</SimulatedNote> : null}
       {options.error ? <LoadError error={options.error} onRetry={options.reload} /> : null}
       {options.loading && !data ? <Loading label="Checking profiles and projects…" /> : null}
+      {data && !data.simulated ? restoredFrom ? <TaskSource origin={restoredFrom} onClear={onClear} /> : <SavedTaskList /> : null}
       {data ? (
         <form className="run-preparation" onSubmit={submit} noValidate>
             <section className="panel p-0" aria-labelledby="task-heading">
@@ -166,12 +180,13 @@ function RunForm() {
                 <textarea id={ids.task} className="input" rows={2} value={task} onChange={event => { setTask(event.target.value); setTaskError(false); }}
                   aria-invalid={taskError || undefined} aria-describedby={`${ids.task}-hint${taskError ? ` ${ids.taskError}` : ''}`} />
                 {taskError ? <p id={ids.taskError} className="text-ui mt-1" style={{ color: 'var(--color-error)' }}>Describe the task both profiles should do.</p> : null}
-                <p id={`${ids.task}-hint`} className="hint mt-1">Both profiles get the same text. Kept private; reports don’t include it.</p>
+                <p id={`${ids.task}-hint`} className="hint mt-1">Both sides share this task. Add separate guidance under Two setups.</p>
               </div>
               <div>
                 <label htmlFor={ids.criteria} className="field-label">Acceptance criteria <span className="muted font-normal">(optional)</span></label>
                 <textarea id={ids.criteria} className="input" rows={2} value={criteria} aria-describedby={`${ids.criteria}-hint`} onChange={event => setCriteria(event.target.value)} />
                 <p id={`${ids.criteria}-hint`} className="hint mt-1">What a finished result must do. Added below the task; the next step shows the exact text both agents receive.</p>
+                <CriteriaDraft task={task} files={files} checks={checks} onUse={text => setCriteria(current => current.trim() ? `${current.trimEnd()}\n${text}` : text)} />
               </div>
             <div className="run-source" role="group" aria-label="Source">
               <div className="run-source-fields">
@@ -202,9 +217,10 @@ function RunForm() {
             </section>
             <RunSetupPair setups={setups} selected={{ a, b }} profiles={data.profiles} workspace={repository}
               workspaceEditing={repositoryEditing} simulated={data.simulated}
-              onProfileChange={(side, key) => { (side === 'a' ? setA : setB)(key); setExecution(current => ({ ...current, [side]: {} })); }}
+              onTemporaryChange={(side, value) => setTemporary(current => ({ ...current, [side]: value }))}
+              onProfileChange={(side, key) => { setTemporary(current => ({ ...current, [side]: undefined })); (side === 'a' ? setA : setB)(key); setExecution(current => ({ ...current, [side]: {} })); }}
               onExecutionChange={(side, value) => setExecution(current => ({ ...current, [side]: value }))}
-              onSwap={() => { setA(b); setB(a); setExecution(current => ({ a: current.b, b: current.a })); }} />
+              onSwap={() => { setA(b); setB(a); setTemporary(current => ({ a: current.b, b: current.a })); setExecution(current => ({ a: current.b, b: current.a })); }} />
             <section className="panel p-0" aria-labelledby="checks-heading">
               <div className="panel-head run-paired-panel-head">
                 <h2 id="checks-heading" className="run-paired-title" tabIndex={-1}><ShieldCheck size={16} aria-hidden="true" /> Checks and limits</h2>
@@ -212,6 +228,9 @@ function RunForm() {
               </div>
               <div className="run-preparation-section">
               {checks.length === 0 ? <p className="text-ui"><span className="font-medium">No verification checks selected.</span> <span className="muted">Checks are optional and verify only their stated criteria.</span></p> : null}
+              {!data.simulated ? <CheckSuggestions key={`${repository.trim()}\n${commit}`} repository={repository.trim()} commit={commit}
+                checks={checks} setup={advanced?.setup ?? []} onAddCheck={check => setChecks(list => [...list, check])}
+                onAddSetup={command => { updateAdvanced(old => ({ setup: [...old.setup, command] })); setSettingsOpen(true); }} /> : null}
               {checks.map((check, index) => (
                 <div key={index} className="flex flex-wrap gap-3 items-end">
                   <div className="min-w-[160px]"><label className="field-label" htmlFor={`check-name-${index}`}>Name</label>
@@ -286,6 +305,12 @@ function RunForm() {
             </div></div></section>
           <div className="run-action-bar">
             <p className="meta">{differences} {differences === 1 ? 'difference' : 'differences'} · Runs in parallel</p>
+            {!data.simulated ? <SaveTask saved={origin?.task} request={() => validSource() ? currentDraft() : null} onSaved={(task, input) => {
+              if (repository.trim() !== input.repository || commit !== input.commit) return;
+              const next = { ...origin, task: { id: task.id, revision: task.revision } };
+              setOrigin(next); setCommit(task.commit);
+              saveDraft({ ...currentDraft(), commit: task.commit, origin: next });
+            }} /> : null}
             <Button type="submit" variant="primary" disabled={!a || !b}>Review before starting <ListChecks size={16} aria-hidden="true" /></Button>
           </div>
         </form>
@@ -311,7 +336,7 @@ export function RunReview() {
     try {
       const run = await apiPost<{ id: string }>('/api/runs', { previewToken: preview.data.previewToken });
       notifyInfoChanged();
-      try { sessionStorage.removeItem(DRAFT); } catch { /* convenience only */ }
+      clearDraft();
       navigate(`/runs/${encodeURIComponent(run.id)}`);
     } catch (reason) { setError(reason instanceof ApiError ? reason.message : String(reason)); setBusy(false); }
   }
@@ -339,6 +364,7 @@ export function RunReview() {
             <section className="run-ready" aria-labelledby="ready">
               <p id="ready" className="flex flex-wrap gap-2 items-center"><StatusBadge status="success">Ready to start</StatusBadge><span className="hint">Profiles, project and commit checked · nothing has started</span></p>
               <p className="flex flex-wrap items-center gap-2"><ProfileChip side="a" name={data.runs[0]!.profile} /><ProfileChip side="b" name={data.runs[1]!.profile} /><span className="text-ui">{data.summary}</span></p>
+              {request?.origin?.run ? <p className="hint">Start creates a new comparison linked to the <Link to={`/runs/${request.origin.run}`}>earlier one</Link>. The earlier comparison doesn’t change.</p> : null}
               {data.checks.length ? <p className="text-ui">{data.checks.length} {data.checks.length === 1 ? 'check runs' : 'checks run'} after each task.</p>
                 : <div className="run-verification-note"><p className="text-ui font-medium">No verification checks selected.</p><p className="hint">The result will be unverified. Finishing the task won’t show whether the change works.</p><Link to="/runs/new#checks-heading">Add a check</Link></div>}
             </section>
@@ -348,8 +374,12 @@ export function RunReview() {
               <div className="panel-head run-paired-panel-head"><h2 id="d-task" className="run-paired-title"><FilePenLine size={16} aria-hidden="true" /> Task and pinned source</h2>
                 <Link to="/runs/new#task-heading" className="btn btn-link">Edit task and source</Link></div>
               <div className="run-preparation-section">
-                <p className="text-ui">Both agents receive exactly this text:</p>
+                <p className="text-ui">{data.guidance?.a || data.guidance?.b ? 'Shared task before the additions below' : 'Both agents receive exactly this text:'}</p>
                 <blockquote className="run-task-text text-ui m-0 whitespace-pre-wrap wrap-anywhere">{data.task}</blockquote>
+                {(['a', 'b'] as const).map(side => data.guidance?.[side] ? <div key={side} className="flex flex-col gap-1">
+                  <SideText side={side}>{side === 'a' ? 'Left' : 'Right'} only · appended to the task</SideText>
+                  <blockquote className="run-task-text text-ui m-0 whitespace-pre-wrap wrap-anywhere">{data.guidance[side]?.trimStart()}</blockquote>
+                </div> : null)}
                 {data.files ? <div className="text-ui"><p>Files it may change</p><p className="font-mono whitespace-pre-wrap wrap-anywhere">{data.files}</p></div> : null}
                 <DetailList id="d-where" title="Where each run starts" items={data.where} />
               </div>
@@ -537,7 +567,11 @@ export function RunProgress() {
                 <ul className="list-disc pl-5">{data.recovery.facts.map(fact => <li key={fact}>{fact}</li>)}</ul>
               </WarningAlert>
             ) : null}
-            {data.reportHref ? <div><Link className="btn btn-primary" to={data.reportHref}>{['finished', 'finished-partial', 'check-failed'].includes(data.state) ? 'Open the report' : 'Open the partial report'}</Link></div> : null}
+            {data.reportHref || data.retryHref ? <div className="flex flex-wrap gap-2">
+              {data.reportHref ? <Link className="btn btn-primary" to={data.reportHref}>{['finished', 'finished-partial', 'check-failed'].includes(data.state) ? 'Open the report' : 'Open the partial report'}</Link> : null}
+              {data.retryHref ? <Link className="btn" to={data.retryHref}>Try another setup</Link> : null}
+            </div> : null}
+            {data.startedFromHref ? <p className="hint">Started from an <Link to={data.startedFromHref}>earlier comparison</Link>.</p> : null}
             {running && data.timeUsed !== null ? <div className="progress-track" role="progressbar" aria-label="Time used of the overall limit" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(data.timeUsed * 100)}>
               <div className="progress-fill" style={{ width: `${Math.round(data.timeUsed * 100)}%` }} /></div> : null}
             <div className="run-progress-sides">

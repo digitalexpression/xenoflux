@@ -21,6 +21,7 @@ import { projectInstructionSources, compactInstructionSources } from './audit-in
 import { createResourceProvenance } from './audit-provenance.js';
 import { evaluateRequiredContext, validateRequiredContextRules } from './audit-context.js';
 import { prepareAuditStartup } from './audit-startup.js';
+import { beginCommandOutput, finishCommandOutput } from './audit-command-output.js';
 import { CODEX_PERMISSION_MODES, validateExecution, validateAuditNativeConfig, validateAuditApprovalsReviewer } from './audit-spec.js';
 import { captureAuditChildDiscovery } from './audit-session.js';
 import { createSettingsEvidence } from './client-contracts.js';
@@ -81,11 +82,13 @@ function isolatedNativeOptions(env, paths) {
  */
 export async function runAuditCapture(options = {}) {
   const { executionMode, profile, workspace, task, selectedSkills = [], sandbox: auditSandbox = 'workspace-write', processOptions = {},
-    networkAccess = false, autonomous = false,
+    networkAccess = false, autonomous = false, outputMode,
     onSession, onPhase, onTaskEnd, onTurn, onNativeRequest, onProcessReady, requiredContext, preflightOnly = false, limits = {},
     telemetryFactory = startAuditTelemetry } = options;
   if (!['audit', 'profile'].includes(executionMode)) throw new TypeError('Select an explicit capture executionMode');
   const ordinary = executionMode === 'profile';
+  if (outputMode !== undefined && (ordinary || !['conventional', 'compact'].includes(outputMode) || processOptions.args))
+    throw new TypeError('Command output mode requires a native Codex comparison');
   const approvalsReviewer = validateAuditApprovalsReviewer(options.approvalsReviewer);
   const auditApprovalPolicy = autonomous || typeof onNativeRequest !== 'function' ? 'never'
     : approvalsReviewer ? 'on-request' : undefined;
@@ -135,6 +138,8 @@ export async function runAuditCapture(options = {}) {
     coverage: { timeline: 'partial', agents: 'partial', instructions: 'unavailable', skills: 'partial', skillInventory: 'partial', skillUsage: 'partial', usage: 'partial', workspaceDiff: 'unavailable', outcome: 'partial' },
     outcome: { status: 'unknown' }, artifacts: [], warnings: [],
   };
+  const commandOutput = outputMode === undefined ? null : await beginCommandOutput(outputMode, workspace);
+  if (commandOutput) run.commandOutput = commandOutput.evidence;
   let response = ordinary ? { status: 'unavailable', threadId: null, turnId: null, source: null, items: [], text: null } : null;
   const capture = { status: 'partial', capabilities: { appServerV2: 'unknown', skillsList: 'unknown', runtimeEvents: 'unknown', childHydration: 'unknown', skillUseObservability: 'partial' }, errors: [], byAgent: {}, byOrigin: {} };
   capture.settingsEvidence = createSettingsEvidence({
@@ -483,8 +488,10 @@ export async function runAuditCapture(options = {}) {
         phase: method === 'item/completed' ? 'completed' : 'started', source: 'item-lifecycle', sourceLine,
         startedAtMs: params.startedAtMs, completedAtMs: params.completedAtMs, observedAtMs });
       if (method === 'item/completed' && itemKey) seenCompletedItems.add(itemKey);
-      if (method === 'item/completed' && itemCount <= maxItems)
+      if (method === 'item/completed' && itemCount <= maxItems) {
         consumeItem(params.item, tid, event.turnId, sourceLine, event.recordedAt);
+        commandOutput?.consume({ item: params.item, agentId: tid, turnId: params.turnId, sourceLine });
+      }
       const receivers = linkedAgentCandidates(params.item);
       for (const childId of receivers) addChildCandidate(childId, tid, event.turnId);
     }
@@ -627,6 +634,7 @@ export async function runAuditCapture(options = {}) {
         onSpawn: async info => { spawnedProcess = info; await processOptions.onSpawn?.(info); },
         initializeParams: { clientInfo: { name: ordinary ? 'xfx-review' : 'xfx-audit', title: ordinary ? 'Xenoflux Review' : 'Xenoflux Audit', version: '1' }, capabilities: { experimentalApi: true } } }, captureSignal);
       const initialized = nativeHandle.capabilities;
+      if (commandOutput) commandOutput.evidence.sentMode = outputMode;
       if (onProcessReady) {
         const initial = spawnedProcess?.processIdentity;
         const ready = await getAuditProcessIdentity(spawnedProcess?.pid);
@@ -1217,8 +1225,10 @@ export async function runAuditCapture(options = {}) {
       capture.runtimeRoots = { mode: 'per-job-private', config: profile.home, ...runtime };
       const isolated = isolatedNativeOptions(processOptions.env, runtime);
       nativeArgs = [...executionArgs, ...isolated.args,
-        ...(sandbox === 'workspace-write' ? ['-c', `sandbox_workspace_write.network_access=${networkAccess}`] : [])];
+        ...(sandbox === 'workspace-write' ? ['-c', `sandbox_workspace_write.network_access=${networkAccess}`] : []),
+        ...(commandOutput ? ['-c', `shell_environment_policy.set.XFX_OUTPUT_MODE=${JSON.stringify(outputMode)}`] : [])];
       nativeEnv = isolated.env;
+      if (commandOutput) delete nativeEnv.XFX_OUTPUT_MODE;
       capture.observer = { transport: 'loopback-otlp-http-json', savedSettingsChanged: false,
         profileHomeUsedForReadOnlySettingsAndSkills: true,
         nativeSessionStorage: 'profile-owned-new-rollouts',
@@ -1336,7 +1346,13 @@ export async function runAuditCapture(options = {}) {
       processGroupStopped: process.shutdown?.groupTerminated === true,
       boundary: 'owned-process-group-stopped-before-checks', run }))
       .catch(() => recordWarning('task-end-callback-failed'));
-    await taskEndPromise;
+    const snapshot = await taskEndPromise;
+    if (commandOutput && process.shutdown?.groupTerminated === true) {
+      await finishCommandOutput(commandOutput, { workspace, directory: resolve(dirname(processOptions.stdoutPath)),
+        snapshot, truncated: capped || process.output?.truncated }).catch(() => {
+        commandOutput.evidence.reason = 'receipt-retention-unavailable';
+      });
+    }
   }
   if (ordinary && response.text === null) {
     const items = [...assistantItems.values()].filter(item => item.turnId === rootTurnId)

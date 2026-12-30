@@ -27,7 +27,7 @@ const put = async (base, relative, text) => {
   return path;
 };
 
-async function addSession(home, n, title, source, updatedAt) {
+export async function addSession(home, n, title, source, updatedAt) {
   const taskId = id(n), rollout = join(home, 'sessions', '2026', '10', '15', `rollout-${taskId}.jsonl`);
   await mkdir(dirname(rollout), { recursive: true, mode: 0o700 });
   const originator = source === 'vscode' ? 'Codex Desktop' : 'codex_cli';

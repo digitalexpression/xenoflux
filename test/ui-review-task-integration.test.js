@@ -473,6 +473,8 @@ test('two comparisons and two reviews overlap on one profile with separate setti
     rows => rows[0].state === 'finished' && rows.slice(1).every(row => row.status === 'completed'), 'remaining jobs did not complete');
   const view = await app.provider.report({ ref: `e.${c1}` });
   assert.notEqual(view.a.session, view.b.session);
+  const responses = view.sessionControls.rows.find(row => row.id === 'submitted-answers');
+  assert.deepEqual([responses.a, responses.b], ['1', '0']);
   assert.equal(view.replayRootContext.a.requestedModel, 'c1-a');
   assert.equal(view.replayRootContext.b.requestedModel, 'c1-b');
   assert.equal(done[1].response.text, 'Review r1');
@@ -581,6 +583,10 @@ test('implementation review discloses only approved inputs, checks citations and
   const captures = [];
   const answer = { verdict: 'candidate-2', reason: 'Addresses the requested fixture behavior.',
     citations: ['task', 'candidate-1.changes', 'candidate-2.changes', 'candidate-2.check-1'] };
+  const harnessAnswer = { verdict: 'candidate-2', reason: 'The change passed the retained runner check.',
+    nextChange: 'Try the baseline setup with the stronger instruction for verifying edits.',
+    hypotheses: ['The instructions may have encouraged verification.'], inputSavings: null,
+    citations: ['implementation', 'candidate-1.completion', 'candidate-2.completion', 'candidate-2.setup'] };
   const app = await createUiRunsFixture({
     mode: { check: 'output' },
     beforeCapture: async ({ workspace, profile }) => {
@@ -591,7 +597,7 @@ test('implementation review discloses only approved inputs, checks citations and
       const file = options.task.match(/^Frozen report: (.+)$/m)[1];
       captures.push({ prompt: options.task, packet: await readFile(file, 'utf8') });
       const result = await harness.context.capture(options);
-      result.response.text = JSON.stringify(answer);
+      result.response.text = JSON.stringify(file.endsWith('/harness.json') ? harnessAnswer : answer);
       return result;
     } },
   });
@@ -602,6 +608,8 @@ test('implementation review discloses only approved inputs, checks citations and
   await until(() => app.provider.run(started), value => value.state !== 'running', 'fixture comparison did not finish');
   const ref = 'e.' + started.id;
   const request = { ref, profile: 'baseline', cwd: app.repository, implementation: true };
+  await assert.rejects(app.provider.previewReviewTask({ ...request, implementation: false, implementationReviewId: randomUUID() }),
+    { code: 'harness-implementation-unavailable' });
   const excluded = await app.provider.previewReviewTask(request);
   assert.doesNotMatch(excluded.implementation.packet, /CHECK_STDOUT|CHECK_STDERR/);
   assert.deepEqual(excluded.implementation.overlap, ['A']);
@@ -627,12 +635,36 @@ test('implementation review discloses only approved inputs, checks citations and
   assert.equal(captures.length, 1);
   assert.deepEqual((await app.provider.reviewTask(submitted)).implementation, done.implementation);
   await app.provider.report({ ref: done.reportRef });
+  const sourceReviews = await app.provider.reviews({ ref });
+  assert.equal(sourceReviews.reviewTasks.find(row => row.id === done.id)?.canReviewHarness, true);
+  const reviewHarness = () => app.provider.previewReviewTask({ ref, profile: 'baseline', cwd: app.repository,
+    implementationReviewId: done.id, priorities: 'Human intervention first' });
+  const stageTwo = await reviewHarness();
+  const harnessPacket = JSON.parse(stageTwo.harness.packet);
+  assert.deepEqual(harnessPacket.eligible, ['candidate-2']);
+  assert.deepEqual(harnessPacket.evidence.implementation, answer);
+  assert.equal(harnessPacket.priorities, 'Human intervention first');
+  assert.equal(harnessPacket.evidence.usage.status, 'unavailable');
+  assert.match(stageTwo.harness.packet, /strict-review/);
+  assert.doesNotMatch(stageTwo.harness.packet, /LEFT_CHANGE_70|RIGHT_CHANGE_90|CHECK_STDOUT|CHECK_STDERR/);
+  assert.deepEqual(stageTwo.inputs.map(file => file.name), ['input/harness.json', 'prompt.md']);
+  assert.equal(captures.length, 1);
+  const second = await app.provider.startReviewTask({ ref, previewToken: stageTwo.previewToken });
+  const harnessResult = await until(() => app.provider.reviewTask(second), value => value.status === 'completed', 'harness review did not finish');
+  assert.equal(harnessResult.implementationReviewId, done.id);
+  assert.deepEqual(harnessResult.harness.recommendation, harnessAnswer);
+  assert.deepEqual(captures[1], { prompt: stageTwo.effectivePrompt, packet: stageTwo.harness.packet });
+  const staleHarness = await reviewHarness();
   const file = preview.inputs[0].path;
   await chmod(file, 0o600);
   await writeFile(file, '{}');
   const tampered = await app.provider.reviewTask(submitted);
   assert.equal(tampered.implementation.recommendation, null);
   assert.equal(tampered.implementation.packet, null);
+  await assert.rejects(app.provider.startReviewTask({ ref, previewToken: staleHarness.previewToken }),
+    { code: 'harness-implementation-unavailable' });
+  assert.equal(captures.length, 2);
+  assert.deepEqual((await app.provider.reviewTask(second)).harness, harnessResult.harness);
   assert.equal(tampered.response.text, JSON.stringify(answer));
   await assert.rejects(app.provider.report({ ref: done.reportRef }), { code: 'review-source-changed' });
 });
@@ -683,6 +715,12 @@ test('review distinguishes unverified code, ignored changes, and checks skipped 
   assert.match(packet().caveats.join(' '), /check 1 output is truncated/);
   assert.match(packet().caveats.join(' '), /check 2 output is unavailable/);
   assert.deepEqual(choice(), answer);
+  const { buildHarnessPacket } = await import('../src/audit-harness-review.js');
+  const eligible = verdict => buildHarnessPacket(subject, { ...answer, verdict }).eligible;
+  assert.deepEqual(eligible('unclear'), []);
+  assert.deepEqual(eligible('both'), ['candidate-2'], 'a favorable review cannot override failed checks');
+  const bothPassed = { ...subject, left: subject.right };
+  assert.deepEqual(buildHarnessPacket(bothPassed, { ...answer, verdict: 'both' }).eligible, ['candidate-1', 'candidate-2']);
   subject.right.checkEvidence.records.pop();
   assert.equal(choice(), null);
 });
@@ -695,8 +733,37 @@ test('implementation answers need frozen citations and sufficient evidence for a
   for (const value of ['prose', null, { ...answer, extra: true }, { ...answer, verdict: 'A' },
     { ...answer, citations: ['task'] }, { ...answer, citations: [...citations, 'nonexistent'] }])
     assert.equal(assessImplementationAnswer(packet, JSON.stringify(value)).recommendation, null);
+  const both = { ...answer, verdict: 'both' };
+  assert.deepEqual(assessImplementationAnswer(packet, JSON.stringify(both)).recommendation, both);
   packet.limitations.push('The task-end boundary is unverified.');
+  assert.equal(assessImplementationAnswer(packet, JSON.stringify(both)).recommendation, null);
   assert.equal(assessImplementationAnswer(packet, JSON.stringify(answer)).recommendation, null);
   const uncertain = { verdict: 'unclear', reason: 'Missing trusted inputs.', citations: [] };
   assert.deepEqual(assessImplementationAnswer(packet, JSON.stringify(uncertain)).recommendation, uncertain);
+});
+
+test('harness verdicts cannot substitute savings for verified correctness', async () => {
+  const { assessHarnessAnswer } = await import('../src/audit-harness-review.js');
+  const citations = ['implementation', 'candidate-1.completion', 'candidate-2.completion', 'candidate-1.behavior', 'usage'];
+  const packet = { eligible: ['candidate-2'], evidence: Object.fromEntries(citations.map(key => [key, 'fixture'])) };
+  const proposal = { verdict: 'candidate-1', reason: 'One process step ran faster.', inputSavings: null,
+    citations, hypotheses: ['A different tool may have helped.'], nextChange: 'Try the first setup’s instruction in the second setup.' };
+  const assess = answer => assessHarnessAnswer(packet, JSON.stringify(answer)).recommendation;
+  packet.evidence.usage = { status: 'comparable', inputDelta: 30 };
+  assert.equal(assess({ ...proposal, inputSavings: 'candidate-1' }), null);
+  const lowerButIncorrect = { ...proposal, verdict: 'candidate-2', inputSavings: 'candidate-1' };
+  assert.deepEqual(assess(lowerButIncorrect), lowerButIncorrect);
+  assert.equal(assess({ ...lowerButIncorrect, citations: citations.filter(key => key !== 'usage') }), null);
+  const observation = { ...proposal, verdict: 'unclear' };
+  packet.evidence.usage = { status: 'unavailable', inputDelta: null };
+  assert.equal(assess({ ...observation, inputSavings: 'candidate-2', verdict: 'candidate-2' }), null);
+  for (const reason of ['No savings claim is possible because token accounting is incomplete.',
+    'Usage is unavailable, so lower token use cannot be established.', 'Setup A used 40% less input.']) {
+    assert.equal(assess({ ...observation, reason }).inputSavings, null);
+  }
+  assert.equal(assess({ ...observation, citations: citations.filter(key => !key.endsWith('.behavior')) }), null);
+  assert.deepEqual(assess(observation), observation);
+  packet.evidence.usage = { status: 'comparable', inputDelta: -40 };
+  const measured = { ...proposal, verdict: 'candidate-2', inputSavings: 'candidate-2' };
+  assert.deepEqual(assess(measured), measured);
 });

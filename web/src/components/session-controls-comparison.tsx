@@ -1,5 +1,5 @@
 import { useId } from 'react';
-import type { ComparisonLabel, Report, SessionControlsComparison as Controls, Side } from '@/api/types';
+import type { CommandOutputEvidence, ComparisonLabel, Report, SessionControlsComparison as Controls, Side } from '@/api/types';
 import { ComparisonBadge } from '@/components/badges';
 import { Disclosure } from '@/components/controls';
 import { InfoNotice } from '@/components/notices';
@@ -11,7 +11,7 @@ const comparisonLabels = {
   same: 'same', different: 'different', unknown: 'cannot-compare', 'not-comparable': 'cannot-compare',
 } satisfies Record<Controls['rows'][number]['status'], ComparisonLabel>;
 const groupLabels = { model: 'Model settings', harness: 'Harness settings', inputs: 'Task inputs' };
-const stageLabels = { requested: 'Requested', sent: 'Sent', confirmed: 'Confirmed', observed: 'Response reported' };
+const stageLabels = { requested: 'Requested', sent: 'Sent', confirmed: 'Confirmed', observed: 'Observed' };
 
 export function SessionControlsComparison({ controls, harness, profiles, onOpenCompaction }: {
   controls: Report['sessionControls'];
@@ -36,6 +36,16 @@ export function SessionControlsComparison({ controls, harness, profiles, onOpenC
         </div>
       </div>
     </> : <p className="hint">Requested variation and recorded control comparisons are unavailable in this report.</p>}
+    {controls?.commandOutput ? <>
+      <h3 className="text-body font-semibold">Command output and follow-up reads</h3>
+      <p className="hint">A linked result matches a recorded command. Check the wrapper independently for bypasses and equal access to full logs. Byte counts alone cannot establish token savings.</p>
+      <div className="report-sides">
+        {(['a', 'b'] as const).map(side => <div key={side} className="panel min-w-0 flex flex-col gap-2 wrap-anywhere">
+          <SideText side={side}>{side === 'a' ? 'Left' : 'Right'} · {profiles[side]}</SideText>
+          <CommandOutput evidence={controls.commandOutput?.[side]} />
+        </div>)}
+      </div>
+    </> : null}
     <InfoNotice title="Historical equivalence is not established">
       <p>Matching source labels or recorded settings do not prove equal effective context. Today’s setup cannot fill historical gaps. Each side keeps its own turn order and source references.</p>
       {controls?.limits.length ? <Disclosure label="Comparison reading limits" expandedLabel="Hide comparison reading limits"><ul className="list-disc pl-5">{controls.limits.map(limit => <li key={limit}>{limit}</li>)}</ul></Disclosure> : null}
@@ -72,4 +82,29 @@ export function SessionControlsComparison({ controls, harness, profiles, onOpenC
       </div>
     </Disclosure> : null}
   </section>;
+}
+
+function CommandOutput({ evidence }: { evidence?: CommandOutputEvidence | null }) {
+  if (!evidence) return <p className="hint">No command output evidence recorded.</p>;
+  const linked = evidence.observations.filter(item => item.status === 'linked');
+  const reads = linked.filter(item => item.kind === 'read').length;
+  return <>
+    <p className="text-ui">Requested {evidence.requestedMode} · Sent {evidence.sentMode ?? 'unknown'} · Observed {evidence.observedMode ?? 'unknown'}</p>
+    <p className="text-ui font-medium">{evidence.status === 'deviated' ? 'Mode comparison invalid' : 'Mode comparison unverified'} · {evidence.reason === 'require-independent-verification' ? 'Independent verification needed' : evidence.reason.replaceAll('-', ' ')}</p>
+    <p className="hint">Linked commands {linked.length - reads} · Linked reads {reads} · Unlinked results {evidence.unlinkedCommandResults ?? 'unknown'}</p>
+    <Disclosure label={`Inspect wrapper and receipts (${evidence.observations.length})`} expandedLabel="Hide wrapper and receipts">
+      <p className="meta">Wrapper SHA-256 before · {evidence.wrapper.beforeSha256 ?? 'unknown'}</p>
+      <p className="meta">Wrapper SHA-256 at task end · {evidence.wrapper.taskEndSha256 ?? 'unknown'}</p>
+      <p className="hint">{evidence.originalsRetained ? 'Private originals retained at capture.' : 'Original retention unconfirmed.'}</p>
+      <ol className="flex flex-col gap-3">
+        {evidence.observations.map((item, index) => <li key={`${item.id}-${index}`}>
+          <p className="text-ui font-medium">{item.id} · {item.operation ?? item.kind} · {item.status} · Exit {item.exitCode ?? 'unknown'}</p>
+          {item.read ? <p className="text-ui">Log {item.read.logId} · lines {item.read.first ?? '?'}–{item.read.last ?? 'end'}</p> : null}
+          {item.native ? <p className="meta">Agent {item.native.agentId} · Turn {item.native.turnId} · Item {item.native.itemId} · Line {item.native.sourceLine}</p> : null}
+          <p className="meta">Original · {item.raw ? `${item.raw.bytes} bytes · ${item.raw.sha256}` : 'unknown'}</p>
+          <p className="meta">Returned · {item.returned ? `${item.returned.bytes} bytes · ${item.returned.sha256}` : 'unknown'}</p>
+        </li>)}
+      </ol>
+    </Disclosure>
+  </>;
 }

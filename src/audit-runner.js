@@ -21,6 +21,7 @@ import { compareAuditRuns, auditExitCode } from './audit-report.js';
 import { probeAuditVersion } from './audit-native-version.js';
 import { evaluateCaptureRequirements } from './audit-evidence.js';
 import { buildAuditComparisonConditions } from './audit-conditions.js';
+import { auditTemporaryRequest, requireAuditTemporarySupport, taskWithTemporaryGuidance } from './audit-temporary.js';
 import { auditRetainedNativeSession } from './audit-session.js';
 import { joinRetainedNativeTurnEvidence } from './audit-replay.js';
 import { deriveAuditFileInventory } from './audit-file-inventory.js';
@@ -49,6 +50,7 @@ const SAFE_ERROR_TEXT = {
   'profile-clients-changed': 'An existing profile client or native reservation changed during the experiment.',
   'native-request-failed': 'The native approval or input request could not be handled. The comparison leg stopped.',
   'comparison-approval-mode-conflict': 'The side’s Permission mode conflicts with Approvals. Change Approvals or let the side use its profile default.',
+  'temporary-output-mode-unsupported': 'Temporary command output mode is supported only by Codex CLI.',
   'requested-execution-unconfirmed': 'Codex did not confirm the requested model or reasoning effort. The model turn did not start.',
   'requested-permission-unconfirmed': 'The native client did not confirm the requested permissions. The model turn did not start.',
   'requested-approval-reviewer-unconfirmed': 'The native client did not confirm the requested approval mode. The model turn did not start.',
@@ -232,7 +234,17 @@ export async function captureFrozenSessionReplay(deps, store, profile, capturedR
 }
 
 function selectionProfile(spec, profile) {
-  return spec.profiles.find(item => selectionKey(item) === (profile?.sideId ?? profile?.profileName?.toLowerCase())) ?? {};
+  if (profile?.sideId) return spec.profiles.find(item => item.sideId === profile.sideId) ?? {};
+  return spec.profiles.find(item => item.name.toLowerCase() === profile?.profileName?.toLowerCase()
+    && (item.client ?? 'codex') === (profile?.client ?? 'codex')) ?? {};
+}
+
+// The UI reopens immutable run reports, while the initial experiment uses the in-memory results.
+function interactionEvidence(run) {
+  return {
+    ...(run?.submittedAnswers !== undefined ? { submittedAnswers: run.submittedAnswers } : {}),
+    ...(run?.temporaryGuidance ? { temporaryGuidance: run.temporaryGuidance } : {}),
+  };
 }
 
 function comparisonLimits(spec) {
@@ -257,6 +269,7 @@ export async function previewAuditExperiment(store, input, context = {}) {
       const resolvedProfile = await deps.resolveProfile(store, selection, { repository: repository?.repository ?? spec.repository });
       const profile = { ...resolvedProfile, sideId: selection.sideId, execution: selection.execution, ...(selection.version !== undefined ? { requestedVersion: selection.version } : {}) };
       const requested = selection, codex = (profile.client ?? 'codex') === 'codex';
+      requireAuditTemporarySupport(selection, profile);
       if (requested.execution?.permissionMode && !(profile.client === 'claude-code'
         ? ['default', 'acceptEdits', 'plan'].includes(requested.execution.permissionMode)
         : profile.client === 'copilot' ? COPILOT_PERMISSION_MODES.includes(requested.execution.permissionMode)
@@ -267,6 +280,10 @@ export async function previewAuditExperiment(store, input, context = {}) {
         throw new Error('The selected client does not support Codex context verification');
       comparisonPermissionMode(profile.client, spec, requested.execution?.permissionMode);
       const checks = [];
+      if (selection.temporary?.instructions || selection.temporary?.workflow)
+        checks.push({ name: 'temporary-guidance', status: 'pending', reason: 'Temporary guidance is sent with the task. Following it depends on the client and the agent.' });
+      if (selection.temporary?.outputMode)
+        checks.push({ name: 'temporary-command-output', status: 'pending', reason: 'The mode is sent to the Codex agent shell. Observed mode requires a matching command receipt.' });
       if (!profile.profileId || !profile.home || !profile.reservationRoot || !profile.executable)
         throw new Error('Profile executable or home is unavailable');
       if (requested.executable && profile.executable !== requested.executable)
@@ -301,6 +318,7 @@ export async function previewAuditExperiment(store, input, context = {}) {
       if (settings?.status !== 'ready') failures.push({ scope: 'profile', profile: profile.profileName,
         code: 'profile-settings-unavailable', message: 'Profile settings cannot be safely fingerprinted; execution is blocked.' });
       profiles.push({ sideId: selection.sideId, profileId: profile.profileId, profileName: profile.profileName, home: profile.home, client: profile.client ?? 'codex',
+        ...(selection.temporary ? { requestedTemporary: auditTemporaryRequest(selection.temporary) } : {}),
         rootMode: profile.rootMode, surface: profile.surface, executionLocation: profile.executionLocation, executable: profile.executable, version: profile.version ?? null, versionSource: profile.versionSource ?? 'unavailable',
         ...(profile.requestedVersion !== undefined ? { requestedVersion: profile.requestedVersion } : {}),
         status: failures.some(f => f.profile === profile.profileName) ? 'blocked' : 'ready',
@@ -427,6 +445,7 @@ export async function runAuditExperiment(store, input, context = {}) {
       const profile = { ...resolvedProfile, sideId: selection.sideId, execution: selection.execution,
         ...(selection.nativeConfig !== undefined ? { nativeConfig: { ...selection.nativeConfig } } : {}),
         ...(selection.version !== undefined ? { requestedVersion: selection.version } : {}) };
+      requireAuditTemporarySupport(selection, profile);
       const beforeAccess = await deps.observeAccess(profile, { store });
       requireProfileAccess(beforeAccess);
       const beforeSettings = await deps.snapshotSettings(profile);
@@ -494,6 +513,7 @@ export async function runAuditExperiment(store, input, context = {}) {
       const dirs = await ensureDirs(runRecord.directory);
       const runResult = { id: runRecord.id, profile: safeProfile(profile), status: 'running', phase: 'workspace',
         timestamps: { startedAt: now() }, metrics: { setupMs: 0, taskMs: null, captureMs: null, checksMs: 0, totalMs: null },
+        ...(selection.temporary?.instructions || selection.temporary?.workflow ? { temporaryGuidance: { delivery: 'unconfirmed' } } : {}),
         setup: [], checks: [], artifacts: [], warnings: [], coverage: { workspaceDiff: 'partial', skills: 'partial' } };
       let workspace = null, workspaceIntent = null, initialSnapshot = null, taskEndSnapshot = null, taskEndCaptureComplete = false,
         workspaceActive = false, settingsChecked = false, clientsChecked = false;
@@ -574,13 +594,23 @@ export async function runAuditExperiment(store, input, context = {}) {
         }
         if (profile.client === 'copilot')
           await deps.writeState(store, runRecord.id, { nativeShutdownPending: true }, { owner, signal: controller.signal });
-        const captured = await deps.capture({ executionMode: 'audit', profile: executionProfile, execution: selection.execution, workspace: workspace.directory, task: spec.task, selectedSkills,
+        const task = taskWithTemporaryGuidance(spec.task, selection.temporary);
+        const mode = selection.temporary?.outputMode;
+        if (context.onNativeRequest) runResult.submittedAnswers = 0;
+        const captured = await deps.capture({ executionMode: 'audit', profile: executionProfile, execution: selection.execution, workspace: workspace.directory, task, selectedSkills,
+          ...(mode ? { outputMode: mode } : {}),
+          ...(task !== spec.task ? { onTurn: ({ threadId, turnId }) => {
+            if (capturing && threadId && turnId) runResult.temporaryGuidance.delivery = 'turn-acknowledged';
+          } } : {}),
           requiredContext: spec.captureRequirements?.context,
           onProcessReady: async info => captureState({
             process: { pid: info.pid, processIdentity: info.processIdentity, host: hostname(), ...(info.nativeAncestry ? { nativeAncestry: info.nativeAncestry } : {}) } }),
-          ...(context.onNativeRequest ? { onNativeRequest: (request, details) => {
+          ...(context.onNativeRequest ? { onNativeRequest: async (request, details) => {
             if (!capturing || controller.signal.aborted) throw new Error('Comparison leg stopped');
-            return context.onNativeRequest(runRecord.id, selection.sideId, request, details);
+            const answer = await context.onNativeRequest(runRecord.id, selection.sideId, request, details);
+            // Count validated replies handed back by Xenoflux, independently of native acceptance.
+            if (capturing) runResult.submittedAnswers++;
+            return answer;
           } } : {}),
           processOptions: { env: profile.env, timeoutMs: taskTimeout, outputLimitBytes: spec.limits.outputBytes,
             stdoutPath: join(runRecord.directory, `${profile.client ?? 'codex'}.stdout`), stderrPath: join(runRecord.directory, `${profile.client ?? 'codex'}.stderr`),
@@ -624,6 +654,7 @@ export async function runAuditExperiment(store, input, context = {}) {
               captureComplete: taskEndCaptureComplete, timing: runResult.taskEnd.timing });
             await captureState({ phase: 'checks', taskEnd: runResult.taskEnd,
               workspace: { ...workspaceIntent, active: true, finalFingerprint: snapshot.fingerprint } });
+            return snapshot;
           },
           onSession: async (session, captureRecord) => {
             if (!capturing || controller.signal.aborted) return;
@@ -653,6 +684,9 @@ export async function runAuditExperiment(store, input, context = {}) {
         runResult.metrics = { ...(captured?.run?.metrics ?? {}), ...runResult.metrics,
           taskMs: taskElapsedMs, captureMs: captured?.run?.metrics?.wallMs ?? taskElapsedMs };
         runResult.capture = captured?.capture ?? { status: 'unavailable' };
+        if (runResult.temporaryGuidance?.delivery === 'unconfirmed' && profile.client === 'claude-code'
+          && ['sent', 'prompt-acknowledged'].includes(runResult.capture.promptDelivery))
+          runResult.temporaryGuidance.delivery = runResult.capture.promptDelivery;
         runResult.captureProtocol = { status: captured?.capabilities?.appServerV2 === 'available'
           && captured?.capabilities?.skillsList === 'available' ? 'ready' : 'partial',
           appServerV2: captured?.capabilities?.appServerV2 ?? 'unknown', skillsList: captured?.capabilities?.skillsList ?? 'unknown' };
@@ -995,7 +1029,8 @@ export async function runAuditExperiment(store, input, context = {}) {
   for (const [runId, report] of pendingFinalReports) {
     if (!releasedRunIds.has(runId)) continue;
     try {
-      await deps.finalize(store, runId, { ...report, comparisonConditions: buildAuditComparisonConditions({ spec,
+      await deps.finalize(store, runId, { ...report, ...interactionEvidence(runs.find(run => run.id === runId)),
+        comparisonConditions: buildAuditComparisonConditions({ spec,
       baseline: preview.baseline, profile: selectionProfile(spec, report.profile), sharedProfileOverlap: Boolean(report.runningClients?.overlap?.length),
       profileOrder: context.profileOrder ?? spec.profiles.map(item => item.sideId ?? item.name), trialIndex: context.series?.trialIndex,
       environment: context.comparisonEnvironment }) }); finalizedRuns.add(runId);
@@ -1036,6 +1071,7 @@ export async function runAuditExperiment(store, input, context = {}) {
       const replay = await captureFrozenSessionReplay(deps, store,
         reference.runRecord.record?.profile ?? run.profile, capturedRun, reference.runRecord.directory);
       await deps.finalize(store, run.id, { ...capturedRun, ...(replay ?? {}), id: run.id, experimentId: experiment.id, profile: run.profile,
+        ...interactionEvidence(run),
         baseline: reference.runRecord.record?.baseline, sourceWorkspace: run.sourceWorkspace,
         status: run.status, execution: run.execution ?? { status: run.status, exitCode: null, elapsedMs: 0 },
         outcome: run.outcome ?? { status: 'unverified', checks: [] },

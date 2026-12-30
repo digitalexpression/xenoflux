@@ -14,7 +14,7 @@ import { buildAuditConsistency } from './audit-consistency.js';
 import { projectAuditSessionEvidence } from './audit-session-evidence.js';
 import { projectAuditFileInventory } from './audit-file-inventory.js';
 import { projectAuditWorkspacePatch } from './audit-workspace-patch.js';
-import { presentProviderEvidence } from './audit-usage-presentation.js';
+import { hasCommandOutputVariation, presentProviderEvidence } from './audit-usage-presentation.js';
 import { summarizeRunCompletion, completionFactsText } from './audit-completion.js';
 
 const EVENT_LIMIT = 50;
@@ -547,6 +547,8 @@ function validatedTurnUsage(run) {
 }
 function compareTurnUsage(left, right) {
   const a = validatedTurnUsage(left), b = validatedTurnUsage(right), paired = new Map();
+  const compatible = a && b && a.contract.version === b.contract.version
+    && a.contract.contract === b.contract.contract && ![left, right].some(hasCommandOutputVariation);
   if (a && b) {
     const align = (run, usage) => {
       const roles = stableAgentRoles(run), ordinals = turnOrdinals(run), result = new Map();
@@ -567,17 +569,17 @@ function compareTurnUsage(left, right) {
   for (const [key, pair] of paired) for (const field of USAGE_FIELDS) {
     const lv = pair.left?.values[field] ?? null, rv = pair.right?.values[field] ?? null;
     const leftFieldKnown = pair.left?.fields[field] === 'observed', rightFieldKnown = pair.right?.fields[field] === 'observed';
+    const known = compatible && leftFieldKnown && rightFieldKnown && lv !== null && rv !== null;
     fields[field].push({ roleAndOrdinal: key.replace('\0', ' · turn '), left: lv, right: rv,
       leftCoverage: pair.left?.fields[field] ?? 'unknown', rightCoverage: pair.right?.fields[field] ?? 'unknown',
-      delta: !leftFieldKnown || !rightFieldKnown || lv == null || rv == null ? null : rv - lv,
-      status: leftFieldKnown && rightFieldKnown && lv != null && rv != null ? 'known' : 'unknown' });
+      delta: known ? rv - lv : null, status: known ? 'known' : 'unknown' });
   }
   const sourceDetailOmitted = (run, usage) => Number(run?.evidenceBounds?.omitted?.agents ?? 0) > 0 ||
     Number(run?.evidenceBounds?.omitted?.turns ?? 0) > 0 || Number(usage?.turnsOmitted ?? 0) > 0;
   const alignmentComplete = Boolean(a && b && paired.size > 0 && !sourceDetailOmitted(left, a) && !sourceDetailOmitted(right, b) &&
     [...paired.values()].every(pair => pair.left && pair.right) && paired.size === a.turns.length && paired.size === b.turns.length);
-  return { status: a && b ? (a.status === 'complete' && b.status === 'complete' && alignmentComplete ? 'complete' : 'partial') : 'unknown',
-    left: a, right: b, fields, note: a && b ? 'Turn deltas use verified cumulative-boundary summaries paired by unique agent role and turn ordinal.' : 'Verified whole-turn usage requires a matching native source and accounting contract on both runs.' };
+  return { status: compatible ? (a.status === 'complete' && b.status === 'complete' && alignmentComplete ? 'complete' : 'partial') : 'unknown',
+    left: a, right: b, fields, note: compatible ? 'Turn deltas use verified cumulative-boundary summaries paired by unique agent role and turn ordinal.' : 'Comparing whole-turn usage requires matching accounting and verified comparison conditions.' };
 }
 
 function agentSummary(run) {
@@ -744,7 +746,9 @@ function validatedWorkflowUsage(run) {
 }
 function compareWorkflowUsage(left, right) {
   const a = validatedWorkflowUsage(left), b = validatedWorkflowUsage(right);
-  const accountingMatches = Boolean(a && b && a.scope === b.scope && ['complete', 'partial'].includes(a.status) && ['complete', 'partial'].includes(b.status));
+  const accountingMatches = Boolean(a && b && a.scope === b.scope && ![left, right].some(hasCommandOutputVariation)
+    && a.accounting.version === b.accounting.version && a.accounting.contract === b.accounting.contract
+    && ['complete', 'partial'].includes(a.status) && ['complete', 'partial'].includes(b.status));
   const fields = Object.fromEntries(USAGE_FIELDS.map(field => {
     const lv = a?.values[field] ?? null, rv = b?.values[field] ?? null;
     const known = Boolean(accountingMatches && lv !== null && rv !== null);
@@ -801,7 +805,11 @@ function compareRecordedResponseUsage(left, right) {
 function compareUsage(left, right) {
   const a = rootUsage(left), b = rootUsage(right);
   const aFields = a.values, bFields = b.values;
-  const comparableScope = a.scope === b.scope && a.status === 'source-reported' && b.status === 'source-reported';
+  const version = side => side?.source?.version ?? side?.source?.clientVersion;
+  const codexCounterSource = ['native-rollout', 'native-app-server-v2'].includes(left?.source?.kind)
+    && left.source.kind === right?.source?.kind && version(left) && version(left) === version(right);
+  const comparableScope = a.scope === b.scope && codexCounterSource && ![left, right].some(hasCommandOutputVariation)
+    && a.status === 'source-reported' && b.status === 'source-reported';
   const fields = sorted([...Object.keys(aFields), ...Object.keys(bFields)]);
   const deltas = Object.fromEntries(fields.map(field => [field, {
     left: aFields[field] ?? null, right: bFields[field] ?? null,

@@ -82,3 +82,33 @@ test('the preview keeps an omitted approval choice and rejects conflicting ones'
   await assert.rejects(app.provider.runPreview({ ...request(app), advanced: { ...advanced, autonomous: true, approvalsReviewer: 'user' } }),
     { code: 'invalid-run' });
 });
+
+test('temporary guidance is previewed per side, sent once and kept separate from the shared task', async t => {
+  const tasks = {};
+  const app = await fixture(t, { async beforeCapture(input) {
+    tasks[input.profile.profileName] = input.task;
+    if (input.profile.profileName === 'baseline') await input.onTurn({ threadId: 'thread', turnId: 'turn' });
+    return true;
+  } });
+  for (const temporary of [{ c: {} }, { a: { environment: 'unsupported' } }])
+    await assert.rejects(app.provider.runPreview({ ...request(app), temporary }), { code: 'invalid-run' });
+  const preview = await app.provider.runPreview({ ...request(app), criteria: 'Keep the API.',
+    temporary: { a: { instructions: 'Prefer small functions.', workflow: 'solo' }, b: { workflow: 'delegated' } } });
+  assert.equal(preview.ready, true);
+  assert.deepEqual(tasks, {});
+  assert.match(preview.guidance.a, /Prefer small functions/);
+  assert.doesNotMatch(preview.guidance.b, /Prefer small functions/);
+  const { id } = await app.provider.startRun({ previewToken: preview.previewToken });
+  while ((await app.provider.run({ id })).state === 'running') await delay(20);
+  assert.deepEqual(tasks, { baseline: preview.task + preview.guidance.a, 'strict-review': preview.task + preview.guidance.b });
+  const { record } = await readAuditRecord(app.store, id);
+  assert.equal(record.task, preview.task);
+  const report = await app.provider.report({ ref: `e.${id}` });
+  const rows = report.sessionControls.rows;
+  assert.equal(rows.find(row => row.id === 'temporary-workflow').status, 'different');
+  assert.ok(rows.some(row => row.id === 'temporary-delegation'));
+  const delivery = rows.find(row => row.id === 'temporary-delivery');
+  assert.deepEqual([delivery.a, delivery.b], ['Task turn acknowledged', 'Unknown']);
+  assert.doesNotMatch(JSON.stringify(rows), /Prefer small functions/);
+  assert.equal(report.usageComparison.inputPercentDelta, null);
+});

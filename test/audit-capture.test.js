@@ -11,6 +11,7 @@ import { evaluateCaptureRequirements } from '../src/audit-evidence.js';
 import { compactAuditTrial } from '../src/audit-statistics.js';
 import { auditExitCode, compareAuditRuns, renderAudit } from '../src/audit-report.js';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 
 const serverScript = `
 let buffer = '';
@@ -133,7 +134,7 @@ async function fixture(t, { command = 'cat .agents/skills/repo-skill/SKILL.md', 
   emitCollabLink = true, emitSubAgentActivity = false, earlyThreadLinks = false, fileUriCatalog = false, emitErrorNotification = false,
   childItemsUnsupported = false, childItemsFailureCode = null, turnsItemsView = 'full', turnsPageMode = 'normal',
   nativeInstructionSources = false, instructionFault = null, nativeEvents = [] } = {}) {
-  const dir = await mkdtemp(join(tmpdir(), 'xfx-audit-capture-'));
+  const dir = await mkdtemp(join(await realpath(tmpdir()), 'xfx-audit-capture-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const rootTerminalSource = "send({jsonrpc:'2.0',method:'turn/completed',params:{threadId:'root-thread',turn:{id:'root-turn',status:'completed'}}});";
   const rootTerminal = `send({jsonrpc:'2.0',method:'turn/completed',params:{threadId:'root-thread',turn:{id:'root-turn',status:'${terminalStatus}'}}});`;
@@ -990,30 +991,60 @@ test('native launch uses a persistent owned thread and private SQLite, logs, and
   const home = join(f.dir, 'profile-home'), userHome = join(f.dir, 'profile-user-home');
   await mkdir(home, { mode: 0o700 });
   await mkdir(userHome, { mode: 0o700 });
+  const workspace = join(f.dir, 'repository');
+  await mkdir(workspace, { mode: 0o700 });
+  await writeFile(join(workspace, 'bench.py'), 'fixture wrapper');
+  const log = '.bench-logs/00001.log';
+  const raw = 'PRIVATE wrapper output\n';
+  const returned = `Exit 0 | ${log}\n`;
+  const hash = value => createHash('sha256').update(value).digest('hex');
+  const files = { '00001.log': raw, '00001.returned': returned, '00001.json': JSON.stringify({
+    event: '00001', kind: 'native', operation: 'build', mode: 'compact', exit: 0, log, raw_bytes: Buffer.byteLength(raw),
+    raw_sha256: hash(raw), returned_bytes: Buffer.byteLength(returned), returned_sha256: hash(returned),
+  }) };
+  const emit = { jsonrpc: '2.0', method: 'item/completed', params: { threadId: 'root-thread', turnId: 'root-turn',
+    item: { id: 'output-fixture-call', cwd: workspace, type: 'commandExecution', command: 'python3 bench.py build',
+      status: 'completed', exitCode: 0, aggregatedOutput: returned } } };
   const configPath = join(home, 'config.toml');
   await writeFile(configPath, 'sqlite_home = "/saved/profile/sqlite"\nmodel = "saved-model"\n', { mode: 0o600 });
   const probePath = join(f.dir, 'native-probe.json');
   const nativeExecutable = join(f.dir, 'fake-codex');
   const nativeSource = `#!/usr/bin/env node
-import { writeFileSync, statSync, appendFileSync } from 'node:fs';
+import { writeFileSync, statSync, appendFileSync, mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 const args=process.argv.slice(2), config=[];
 for(let i=0;i<args.length;i++) if(args[i]==='-c') {
  const option=args[++i]??'';
- if(option.startsWith('sqlite_home=')||option.startsWith('log_dir=')) config.push(option);
+ if(option.startsWith('sqlite_home=')||option.startsWith('log_dir=')||option.startsWith('shell_environment_policy.set.XFX_OUTPUT_MODE=')) config.push(option);
 }
 const value=(key)=>config.find(option=>option.startsWith(key+'='))?.slice(key.length+1);
 const pathFor=(key)=>{const encoded=value(key);return encoded?JSON.parse(encoded):null};
 const sqlite=pathFor('sqlite_home'),logs=pathFor('log_dir');
-writeFileSync(process.env.CAPTURE_PROBE,JSON.stringify({argsTail:args.at(-1),config,env:{home:process.env.HOME,codexHome:process.env.CODEX_HOME,sqlite:process.env.CODEX_SQLITE_HOME,tmp:process.env.TMPDIR},
+writeFileSync(process.env.CAPTURE_PROBE,JSON.stringify({argsTail:args.at(-1),config,env:{home:process.env.HOME,codexHome:process.env.CODEX_HOME,sqlite:process.env.CODEX_SQLITE_HOME,tmp:process.env.TMPDIR,outputMode:process.env.XFX_OUTPUT_MODE??null},
  dirs:[sqlite,logs,process.env.TMPDIR].map(path=>{const s=statSync(path);return {path,mode:s.mode&0o777}})}));
-${f.script.replace("if (method==='thread/start') {", `if (method==='thread/start') {
+${f.script.replaceAll(f.dir, workspace).replace("if (method==='turn/start') {", `if (method==='turn/start') {
+    mkdirSync(join(process.cwd(), '.bench-logs'), { mode: 0o700 });
+    for (const [file, body] of Object.entries(${JSON.stringify(files)}))
+      writeFileSync(join(process.cwd(), '.bench-logs', file), body);
+    send(${JSON.stringify(emit)});
+  `).replace("if (method==='thread/start') {", `if (method==='thread/start') {
     if (params.cwd && params.sandbox !== 'read-only') appendFileSync(${JSON.stringify(configPath)}, '\\n[projects.native_saved_trust]\\ntrust_level = "trusted"\\n');`)}
 `;
   await writeFile(nativeExecutable, nativeSource, { mode: 0o700 });
   await chmod(nativeExecutable, 0o700);
   const env = { PATH: process.env.PATH ?? '', HOME: userHome, CODEX_HOME: home,
-    CODEX_SQLITE_HOME: home, TMPDIR: userHome, TMP: userHome, TEMP: userHome, CAPTURE_PROBE: probePath };
-  const { process: processResult, run, capture } = await runAuditCapture({ ...f.options,
+    CODEX_SQLITE_HOME: home, TMPDIR: userHome, TMP: userHome, TEMP: userHome, CAPTURE_PROBE: probePath, XFX_OUTPUT_MODE: 'conventional' };
+  const { process: processResult, run, capture } = await runAuditCapture({ ...f.options, workspace, outputMode: 'compact',
+    onTaskEnd: async ({ processGroupStopped }) => {
+      assert.equal(processGroupStopped, true);
+      const frozen = [];
+      for (const [file, body] of Object.entries(files)) {
+        const path = `.bench-logs/${file}`;
+        assert.equal(await readFile(join(workspace, path), 'utf8'), body);
+        frozen.push({ path, ignored: true, size: Buffer.byteLength(body), sha256: hash(body) });
+      }
+      return { directory: workspace, fingerprint: 'a'.repeat(64), files: frozen };
+    },
     profile: { ...f.options.profile, home, userHome, executable: nativeExecutable },
     processOptions: { ...f.options.processOptions, args: undefined, env } });
   assert.equal(processResult.status, 'exited');
@@ -1032,8 +1063,15 @@ ${f.script.replace("if (method==='thread/start') {", `if (method==='thread/start
   assert.equal(probe.env.codexHome, home);
   assert.equal(probe.env.sqlite, join(runtimeBase, 'runtime/sqlite'));
   assert.equal(probe.env.tmp, join(runtimeBase, 'runtime/tmp'));
+  assert.equal(probe.env.outputMode, null);
+  assert.equal(env.XFX_OUTPUT_MODE, 'conventional');
+  assert.equal(run.commandOutput.requestedMode, 'compact');
+  assert.equal(run.commandOutput.sentMode, 'compact');
+  assert.equal(run.commandOutput.observedMode, 'compact', run.commandOutput.reason);
+  assert.equal(run.commandOutput.observations[0].native.itemId, 'output-fixture-call');
+  assert.equal(await readFile(join(f.dir, 'command-output-originals', '00001.log'), 'utf8'), raw);
   assert.deepEqual(probe.config, [`sqlite_home=${JSON.stringify(join(runtimeBase, 'runtime/sqlite'))}`,
-    `log_dir=${JSON.stringify(join(runtimeBase, 'runtime/logs'))}`]);
+    `log_dir=${JSON.stringify(join(runtimeBase, 'runtime/logs'))}`, 'shell_environment_policy.set.XFX_OUTPUT_MODE="compact"']);
   assert.ok(probe.dirs.every(directory => directory.mode === 0o700));
   assert.equal(await readFile(configPath, 'utf8'), 'sqlite_home = "/saved/profile/sqlite"\nmodel = "saved-model"\n');
   await assert.rejects(stat(join(f.dir, 'runtime')));
