@@ -187,7 +187,8 @@ trust_level = "trusted"
     };
     const reportsRoot = join(root, 'reports');
     const serverLogs = [];
-    const makeProvider = () => createEngineProvider({ store, reportsRoot, defaultUserHome, profilesBase: join(root, 'profiles'), runContext, reviewContext: { ...(terminalEnvironment ? { terminalEnvironment } : {}), ...reviewContext }, copilotImportContext,
+    const makeProvider = () => createEngineProvider({ store, reportsRoot, defaultUserHome, profilesBase: join(root, 'profiles'), runContext,
+      resolveClient: async () => ({ executable, version: '0.153.4' }), reviewContext: { ...(terminalEnvironment ? { terminalEnvironment } : {}), ...reviewContext }, copilotImportContext,
       catalogContext: { ...(terminalEnvironment ? { terminalEnvironment } : {}), discover: async ({ profile, workspace, signal }) => {
         calls.catalogs.push({ profile: profile.profileName, workspace });
         const models = [['fixture-left', ['low', 'max']], ['fixture-right', ['medium', 'high']]].map(([model, efforts], index) => ({

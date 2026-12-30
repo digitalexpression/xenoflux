@@ -73,6 +73,7 @@ function RunForm({ onClear }: { onClear: () => void }) {
   const [fileRulesFormat, setFileRulesFormat] = useState<RunRequest['fileRulesFormat']>(() => draft ? draft.fileRulesFormat : 'lines');
   const [a, setA] = useState(draft?.a ? runProfileKey({ name: draft.a, client: draft.clients?.a }) : '');
   const [b, setB] = useState(draft?.b ? runProfileKey({ name: draft.b, client: draft.clients?.b }) : '');
+  const profileEdits = useRef<Partial<Record<'a' | 'b', string>>>({});
   const inherited: ExecutionSelection = { reasoningEffort: draft?.advanced?.reasoningEffort || undefined };
   const [temporary, setTemporary] = useState<NonNullable<RunRequest['temporary']>>(draft?.temporary ?? {});
   const [execution, setExecution] = useState(draft?.execution ?? { a: inherited, b: inherited });
@@ -97,10 +98,14 @@ function RunForm({ onClear }: { onClear: () => void }) {
     if (!data || restoredFrom) return;
     const ready = data.profiles.filter(p => p.ready).map(runProfileKey);
     const defaultA = ready[0] || '', defaultB = ready[1] || defaultA;
-    setA(current => current || defaultA);
-    setB(current => current || defaultB);
+    // A user can select a profile between the first form paint and this effect.
+    // Keep that selection and its settings together, including an explicit clear.
+    const edits = profileEdits.current;
+    if (!a && edits.a === undefined && defaultA) chooseProfile('a', defaultA);
+    if (!b && edits.b === undefined && defaultB) chooseProfile('b', defaultB);
     if (!repository && !repositoryEdited.current) {
-      const initialProfiles = [a || defaultA, b || defaultB].map(key => data.profiles.find(profile => runProfileKey(profile) === key));
+      const initialProfiles = [edits.a ?? (a || defaultA), edits.b ?? (b || defaultB)]
+        .map(key => data.profiles.find(profile => runProfileKey(profile) === key));
       const first = defaultRepository(data.repositories, initialProfiles);
       if (first) { setRepository(first.path); setCommit(first.commit); }
     }
@@ -125,12 +130,18 @@ function RunForm({ onClear }: { onClear: () => void }) {
   // An untouched control follows the default; any explicit choice stays, including Profile default.
   const approvalsDefault = !advanced?.approvalsReviewer && advanced?.autonomous === undefined;
   const approvals = advanced?.approvalsReviewer ?? ((approvalsDefault ? autonomousAvailable : advanced?.autonomous) ? 'autonomous' : '');
+  function chooseProfile(side: 'a' | 'b', key: string) {
+    const defaults = data?.profiles.find(profile => runProfileKey(profile) === key)?.comparisonDefaults;
+    (side === 'a' ? setA : setB)(key);
+    setTemporary(current => ({ ...current, [side]: defaults?.temporary }));
+    setExecution(current => ({ ...current, [side]: defaults?.execution ?? {} }));
+  }
   function changeRepository(path: string) {
     repositoryEdited.current = true;
     setRepository(path);
     setRepositoryError(false);
-    setExecution({ a: {}, b: {} });
-    setTemporary({});
+    setExecution({ a: left?.comparisonDefaults?.execution ?? {}, b: right?.comparisonDefaults?.execution ?? {} });
+    setTemporary({ a: left?.comparisonDefaults?.temporary, b: right?.comparisonDefaults?.temporary });
     const match = data?.repositories.find(item => item.path === path.trim());
     setCommit(match?.commit ?? 'HEAD');
   }
@@ -218,7 +229,7 @@ function RunForm({ onClear }: { onClear: () => void }) {
             <RunSetupPair setups={setups} selected={{ a, b }} profiles={data.profiles} workspace={repository}
               workspaceEditing={repositoryEditing} simulated={data.simulated}
               onTemporaryChange={(side, value) => setTemporary(current => ({ ...current, [side]: value }))}
-              onProfileChange={(side, key) => { setTemporary(current => ({ ...current, [side]: undefined })); (side === 'a' ? setA : setB)(key); setExecution(current => ({ ...current, [side]: {} })); }}
+              onProfileChange={(side, key) => { profileEdits.current[side] = key; chooseProfile(side, key); }}
               onExecutionChange={(side, value) => setExecution(current => ({ ...current, [side]: value }))}
               onSwap={() => { setA(b); setB(a); setTemporary(current => ({ a: current.b, b: current.a })); setExecution(current => ({ a: current.b, b: current.a })); }} />
             <section className="panel p-0" aria-labelledby="checks-heading">

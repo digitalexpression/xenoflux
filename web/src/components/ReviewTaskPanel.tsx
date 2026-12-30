@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { ApiError, apiGet, apiPost } from '@/api/client';
-import type { ExecutionSelection, ReviewTaskDecision, ReviewTaskOptions, ReviewTaskPendingRequest, ReviewTaskPreview, ReviewTaskRequest, ReviewTaskStartResponse, ReviewTaskSummary, ReviewTaskView } from '@/api/types';
-import { ExecutionFields } from '@/components/ExecutionFields';
+import type { ExecutionSelection, ReviewGroupPreview, ReviewGroupSummary, ReviewTaskDecision, ReviewTaskOptions, ReviewTaskPendingRequest, ReviewTaskPreview, ReviewTaskRequest, ReviewTaskStartResponse, ReviewTaskSummary, ReviewTaskView } from '@/api/types';
+import { MAX_REVIEWERS, ReviewerFields, matchesProfile, nextReviewer, profileKey, reviewerRequest, type ReviewerDraft } from '@/components/ReviewerFields';
+import { ReviewGroupPreviewFields } from '@/components/ReviewGroup';
+import { clientLabel, groupHref, harnessHref, harnessVerdictLabel, recommendationLabel, reviewHref, reviewStatusLabel as labels } from '@/components/review-labels';
 import { Disclosure } from '@/components/controls';
 import { Loading } from '@/components/layout';
 import { ErrorPanel, InfoNotice, SimulatedNote, WarningAlert } from '@/components/notices';
@@ -10,32 +12,12 @@ import { Button } from '@/components/ui/button';
 import { NativeReviewRequest } from '@/components/NativeReviewRequest';
 
 const terminal = new Set<ReviewTaskView['status']>(['completed', 'failed', 'cancelled', 'interrupted', 'uncertain']);
-const labels: Record<ReviewTaskView['status'], string> = {
-  prepared: 'Prepared', starting: 'Starting', running: 'Running', 'waiting-for-user': 'Waiting for your response',
-  completed: 'Completed', failed: 'Failed', cancelled: 'Cancelled', interrupted: 'Interrupted', uncertain: 'Uncertain',
-};
 const knownPreStartRefusals = new Set(['review-preview-stale', 'review-profile-changed', 'invalid-review-task',
   'review-profile-access-blocked', 'review-profile-access-unavailable', 'review-profile-busy',
   'job-capacity', 'review-workspace-busy', 'run-active', 'review-active', 'review-uncertain', 'review-task-source-mismatch', 'review-source-changed', 'harness-implementation-unavailable']);
 
-const clientLabel = { codex: 'Codex', 'claude-code': 'Claude Code', copilot: 'Copilot CLI' };
-const recommendationLabel = {
-  'candidate-1': 'Candidate 1 (side A)', 'candidate-2': 'Candidate 2 (side B)',
-  both: 'Both implementations are acceptable', neither: 'Neither implementation', unclear: 'Unclear',
-};
-const harnessVerdictLabel = {
-  'candidate-1': 'Setup A', 'candidate-2': 'Setup B', neither: 'Neither setup', unclear: 'Unclear',
-};
-const harnessHref = (ref: string, reviewId: string) =>
-  `/reports/${encodeURIComponent(ref)}/reviews?new=1&implementationReview=${encodeURIComponent(reviewId)}`;
-
-const profileKey = (item: ReviewTaskOptions['profiles'][number]) => item.client ? `${item.client}:${item.name}` : item.name;
-
-const matchesProfile = (workspace: ReviewTaskOptions['workspaces'][number], profile: ReviewTaskOptions['profiles'][number] | undefined) =>
-  (!workspace.profile || workspace.profile === profile?.name) && (!workspace.client || workspace.client === (profile?.client ?? 'codex'));
-
-export function ReviewTaskPanel({ refId, title, options, tasks, demo, implementation, implementationReviewId }: {
-  refId: string; title: string; options: ReviewTaskOptions; tasks: ReviewTaskSummary[]; demo: boolean; implementation: boolean; implementationReviewId: string | null;
+export function ReviewTaskPanel({ refId, title, options, tasks, groups, demo, implementation, implementationReviewId }: {
+  refId: string; title: string; options: ReviewTaskOptions; tasks: ReviewTaskSummary[]; groups: ReviewGroupSummary[]; demo: boolean; implementation: boolean; implementationReviewId: string | null;
 }) {
   const navigate = useNavigate();
   const [search, setSearch] = useSearchParams();
@@ -48,6 +30,9 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo, implementa
   const [profileKeyValue, setProfile] = useState(initialProfile ? profileKey(initialProfile) : '');
   const selectedProfile = options.profiles.find(item => profileKey(item) === profileKeyValue);
   const profile = selectedProfile?.name ?? '';
+  const [extraReviewers, setExtraReviewers] = useState<ReviewerDraft[]>([]);
+  const reviewerKey = useRef(1);
+  const addReviewer = useRef<HTMLButtonElement>(null);
   const [cwd, setCwd] = useState(options.workspaces.find(item => item.available && matchesProfile(item, initialProfile))?.path ?? '');
   const [execution, setExecution] = useState<ExecutionSelection>({});
   const harness = Boolean(implementationReviewId);
@@ -59,6 +44,7 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo, implementa
   const [capped, setCapped] = useState(options.defaults.timeoutMs !== null);
   const [timeoutMs, setTimeoutMs] = useState(options.defaults.timeoutMs ?? 60000);
   const [preview, setPreview] = useState<ReviewTaskPreview | null>(null);
+  const [groupPreview, setGroupPreview] = useState<ReviewGroupPreview | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [task, setTask] = useState<ReviewTaskView | null>(null);
@@ -79,7 +65,7 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo, implementa
   const actionErrorSummary = useRef<HTMLDivElement>(null);
   const base = `/api/reports/${encodeURIComponent(refId)}/review-tasks`;
   const setBusyNow = (value: boolean) => { busyRef.current = value; setBusy(value); };
-  const inputChanged = () => { setPreview(null); setError(null); };
+  const inputChanged = () => { setPreview(null); setGroupPreview(null); setError(null); };
   const reviewTitle = harness ? 'Review the harness' : implementation ? 'Review implementations' : 'Review this comparison';
   const formSearch: Record<string, string> = implementationReviewId ? { new: '1', implementationReview: implementationReviewId }
     : implementation ? { new: '1', implementation: '1' } : {};
@@ -87,8 +73,8 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo, implementa
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => { if (error) formError.current?.focus(); }, [error]);
   useEffect(() => {
-    if (preview) { previewPanel.current?.focus({ preventScroll: true }); previewPanel.current?.scrollIntoView({ block: 'start' }); }
-  }, [preview]);
+    if (preview || groupPreview) { previewPanel.current?.focus({ preventScroll: true }); previewPanel.current?.scrollIntoView({ block: 'start' }); }
+  }, [preview, groupPreview]);
   useEffect(() => { if (actionError) actionErrorSummary.current?.focus(); }, [actionError]);
   useEffect(() => {
     // Direct task links can load their record before the report's form defaults.
@@ -149,12 +135,18 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo, implementa
     if (busyRef.current) return;
     setBusyNow(true); setError(null);
     const sourceRef = refId;
-    const request: ReviewTaskRequest = { profile, execution, ...(selectedProfile?.client ? { client: selectedProfile.client } : {}),
-      ...(cwd ? { cwd } : {}), prompt, includeRecordedContent: !harness && !implementation && includeContent, timeoutMs: capped ? timeoutMs : null,
+    const first = reviewerRequest(options, { profileKey: profileKeyValue, cwd, execution });
+    const shared: Omit<ReviewTaskRequest, keyof typeof first> = { prompt, includeRecordedContent: !harness && !implementation && includeContent, timeoutMs: capped ? timeoutMs : null,
       ...(implementationReviewId ? { implementationReviewId, ...(priorities.trim() ? { priorities: priorities.trim() } : {}) }
         : implementation ? { implementation: true, includeCheckOutput } : {}) };
     try {
-      const result = await apiPost<ReviewTaskPreview>(`${base}/preview`, request);
+      if (extraReviewers.length) {
+        const result = await apiPost<ReviewGroupPreview>(`/api/reports/${encodeURIComponent(refId)}/review-groups/preview`,
+          { ...shared, reviewers: [first, ...extraReviewers.map(row => reviewerRequest(options, row))] });
+        if (mounted.current && refIdRef.current === sourceRef) setGroupPreview(result);
+        return;
+      }
+      const result = await apiPost<ReviewTaskPreview>(`${base}/preview`, { ...first, ...shared });
       if (harness && result.ready && !result.harness) throw new Error('The review preview did not include the harness evidence packet.');
       if (implementation && result.ready && !result.implementation) throw new Error('The review preview did not include the implementation packet.');
       if (mounted.current && refIdRef.current === sourceRef) setPreview(result);
@@ -187,6 +179,25 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo, implementa
         setPollRevision(value => value + 1);
       }
     } finally { if (mounted.current && taskIdRef.current === token) setBusyNow(false); }
+  }
+
+  async function startGroup() {
+    if (!groupPreview || busyRef.current) return;
+    const { previewToken } = groupPreview;
+    setBusyNow(true); setError(null);
+    try { await apiPost(`/api/reports/${encodeURIComponent(refId)}/review-groups`, { previewToken }); }
+    catch (reason) {
+      if (!mounted.current) return;
+      // A refusal means nothing started. Otherwise the group page checks the outcome without sending Start again.
+      if (reason instanceof ApiError && reason.status >= 400 && reason.status < 500) {
+        setGroupPreview(null); setError(reason.message); setBusyNow(false);
+        return;
+      }
+    }
+    if (!mounted.current || refIdRef.current !== refId) return;
+    window.dispatchEvent(new Event('xenoflux-info-changed'));
+    setBusyNow(false); setGroupPreview(null);
+    navigate(groupHref(refId, previewToken));
   }
 
   async function cancel() {
@@ -237,7 +248,8 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo, implementa
       {task.pendingRequests.length && task.status !== 'waiting-for-user' ? <InfoNotice title="Native request unavailable"><p>The saved request is not waiting in a live native session and cannot be replayed.</p></InfoNotice> : null}
       {task.pendingRequests.filter(request => task.status === 'waiting-for-user' && !unavailableRequests.includes(request.requestId)).map(request => <NativeReviewRequest key={request.requestId} request={request} busy={busy || task.pendingRequests[0]?.requestId !== request.requestId} onRespond={(response: ReviewTaskDecision) => respond(request, response)} />)}
       {unavailableRequests.length ? <InfoNotice title="Native request unavailable"><p>This request is no longer active. No response was submitted; it cannot be replayed.</p></InfoNotice> : null}
-      {earlierReview ? <Link className="link text-ui self-start" to={`/reports/r.${encodeURIComponent(earlierReview)}/reviews?task=${encodeURIComponent(earlierReview)}`}>
+      {task.groupId && task.sourceRef ? <Link className="link text-ui self-start" to={groupHref(task.sourceRef, task.groupId)}>Compare with the other reviewers</Link> : null}
+      {earlierReview ? <Link className="link text-ui self-start" to={reviewHref(earlierReview)}>
         Open the implementation judgment
       </Link> : null}
       {assessment && terminal.has(task.status) ? <section className="panel flex flex-col gap-2" aria-labelledby="implementation-recommendation">
@@ -350,20 +362,26 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo, implementa
       : 'Choose a profile and its normal workspace, inspect the prompt and retained report content, then preview the exact inputs. No model starts until you select Start review.'}</p>
     {demo ? <SimulatedNote>The demo uses this same form and shows a simulated review result. No model task starts.</SimulatedNote> : null}
     <form className="review-prepare-grid" onSubmit={prepare}>
-      <div className="review-prepare-fields panel flex flex-col gap-4"><div className="review-profile-fields">
-      <div><label htmlFor="review-profile" className="field-label">Profile</label><select id="review-profile" className="input font-mono" value={profileKeyValue} disabled={busy} onChange={event => { const next = event.target.value; setProfile(next); setExecution({});
-        const chosen = options.profiles.find(item => profileKey(item) === next);
-        setCwd(options.workspaces.find(item => item.available && matchesProfile(item, chosen))?.path ?? ''); inputChanged(); }}>
-        {options.profiles.map(item => <option key={profileKey(item)} value={profileKey(item)}>{item.label ?? item.name}{item.ready ? '' : ` · ${item.readiness}`}</option>)}
-      </select></div>
-      <div><label htmlFor="review-cwd" className="field-label">Workspace</label><select id="review-cwd" className="input font-mono" value={cwd} disabled={busy} onChange={event => { setCwd(event.target.value); setExecution({}); inputChanged(); }}>
-        <option value="">Profile default workspace</option>{options.workspaces.filter(item => matchesProfile(item, selectedProfile)).map(item => <option key={`${item.profile ?? ''}:${item.path}`} value={item.path} disabled={!item.available}>{item.path}{item.available ? '' : ' · unavailable'}</option>)}
-      </select></div>
-      </div>
-      <p className="hint">Choose a separate workspace for each simultaneous review.</p>
-      <ExecutionFields profile={profile} client={selectedProfile?.client} workspace={cwd} allowPermissionMode={false} value={execution} disabled={busy} onChange={value => { setExecution(value); inputChanged(); }} />
+      <div className="review-prepare-fields panel flex flex-col gap-4">
+      {extraReviewers.length ? <h3 className="text-body font-semibold">Reviewer 1</h3> : null}
+      <ReviewerFields idPrefix="review" options={options} value={{ profileKey: profileKeyValue, cwd, execution }} disabled={busy}
+        onChange={next => { setProfile(next.profileKey); setCwd(next.cwd); setExecution(next.execution); inputChanged(); }} />
+      {extraReviewers.map((reviewer, index) => <fieldset key={reviewer.key} className="review-section flex flex-col gap-4 min-w-0">
+        <legend className="sr-only">Reviewer {index + 2}</legend>
+        <div className="flex flex-wrap items-center justify-between gap-2"><h3 className="text-body font-semibold">Reviewer {index + 2}</h3>
+          <Button variant="secondary" disabled={busy} aria-label={`Remove reviewer ${index + 2}`}
+            onClick={() => { setExtraReviewers(rows => rows.filter(row => row.key !== reviewer.key)); inputChanged(); addReviewer.current?.focus(); }}>Remove</Button></div>
+        <ReviewerFields idPrefix={`review-${reviewer.key}`} options={options} value={reviewer} disabled={busy}
+          onChange={next => { setExtraReviewers(rows => rows.map(row => row.key === reviewer.key ? { ...next, key: row.key } : row)); inputChanged(); }} />
+      </fieldset>)}
+      {harness || implementation ? <div className="flex flex-col gap-2">
+        <Button ref={addReviewer} variant="secondary" className="self-start" disabled={busy || extraReviewers.length + 1 >= MAX_REVIEWERS}
+          onClick={() => { setExtraReviewers(rows => [...rows, nextReviewer(options, [{ profileKey: profileKeyValue, cwd }, ...rows], ++reviewerKey.current)]); inputChanged(); }}>Add another reviewer</Button>
+        <p className="hint">{extraReviewers.length ? 'Reviewers in separate workspaces run at the same time. Those sharing a workspace take turns.'
+          : `Up to ${MAX_REVIEWERS} reviewers can judge the same evidence independently.`}</p>
+      </div> : <p className="hint">Choose a separate workspace for each simultaneous review.</p>}
       {implementationReviewId ? <div>
-        <Link className="link text-ui" to={`/reports/r.${encodeURIComponent(implementationReviewId)}/reviews?task=${encodeURIComponent(implementationReviewId)}`}>
+        <Link className="link text-ui" to={reviewHref(implementationReviewId)}>
           Open the implementation judgment
         </Link>
         <label htmlFor="harness-priorities" className="field-label mt-2">Setup priorities <span className="muted font-normal">(optional)</span></label>
@@ -380,7 +398,7 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo, implementa
         <label className="flex flex-wrap gap-2 items-center text-ui"><input type="radio" name="review-time-cap" checked={capped} disabled={busy} onChange={() => { setCapped(true); inputChanged(); }} />Limit to <input aria-label="Time limit in minutes" className="input w-24" type="number" min={1} max={1440} value={Math.max(1, Math.round(timeoutMs / 60000))} onChange={event => { setTimeoutMs(Math.max(60000, Number(event.target.value) * 60000)); setCapped(true); inputChanged(); }} disabled={!capped || busy} /> minutes</label>
       </fieldset>
       {error ? <div ref={formError} tabIndex={-1}><ErrorPanel title="Review could not start">{error}</ErrorPanel></div> : null}
-      <Button ref={previewTrigger} type="submit" variant="primary" busy={busy} busyLabel="Preparing…" disabled={!profile || !prompt.trim()}>Preview review</Button>
+      <Button ref={previewTrigger} type="submit" variant="primary" busy={busy} busyLabel="Preparing…" disabled={!profile || !prompt.trim() || extraReviewers.some(row => !row.profileKey)}>{extraReviewers.length ? 'Preview reviews' : 'Preview review'}</Button>
       <p className="hint">Preview freezes the inputs without starting a model. Starting uses the selected profile’s normal native workspace and permissions.</p></section>
     </form>
     {preview ? <section ref={previewPanel} tabIndex={-1} className="review-preview panel flex flex-col gap-4" role="region" aria-label="Review task preview">
@@ -425,6 +443,18 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo, implementa
       <div className="review-input-files"><h4 className="text-ui font-semibold">Input files</h4>{preview.inputs.map(file => <div className="text-ui" key={file.name}><p className="m-0">{file.name}</p><p className="hint break-all">Location: {file.path}</p><Disclosure label="Show file size and SHA-256" expandedLabel="Hide file details"><p className="font-mono text-ui">{file.bytes} bytes · SHA-256 {file.sha256}</p></Disclosure></div>)}</div>
       <div className="flex flex-wrap gap-2"><Button variant="primary" busy={busy} busyLabel="Starting…" disabled={!preview.ready || !preview.previewToken} onClick={() => void start()}>Start review</Button>
         <Button variant="secondary" disabled={busy} onClick={() => { setPreview(null); previewTrigger.current?.focus(); }}>Edit review</Button></div>
+    </section> : null}
+    {groupPreview ? <section ref={previewPanel} tabIndex={-1} className="review-preview panel flex flex-col gap-4" role="region" aria-label="Independent reviews preview">
+      <h3 className="text-body font-semibold">Review preview · {groupPreview.title}</h3>
+      <ReviewGroupPreviewFields preview={groupPreview} />
+      <div className="flex flex-wrap gap-2"><Button variant="primary" busy={busy} busyLabel="Starting…" onClick={() => void startGroup()}>Start {groupPreview.reviewers.length} reviews</Button>
+        <Button variant="secondary" disabled={busy} onClick={() => { setGroupPreview(null); previewTrigger.current?.focus(); }}>Edit reviews</Button></div>
+    </section> : null}
+    {groups.length ? <section className="flex flex-col gap-2" aria-labelledby="prior-review-groups"><h3 id="prior-review-groups" className="text-body font-semibold">Independent reviews</h3>
+      {groups.map(item => <div key={item.id} className="review-task-row flex flex-wrap gap-3 items-center justify-between">
+        <div className="min-w-0"><p className="text-ui m-0">{item.stage === 'harness' ? 'Harness' : 'Implementation'} · {item.reviewers.length} reviewers · {item.reviewers.join(', ')}</p><p className="hint">{item.createdAt}</p></div>
+        <Link className="btn btn-secondary" to={groupHref(refId, item.id)} aria-label={`Open ${item.reviewers.length} independent ${item.stage} reviews from ${item.createdAt}`}>Open reviews</Link>
+      </div>)}
     </section> : null}
     {tasks.length ? <section className="flex flex-col gap-2" aria-labelledby="prior-review-tasks"><h3 id="prior-review-tasks" className="text-body font-semibold">Review tasks</h3>
       {tasks.map(item => <div key={item.id} className="review-task-row flex flex-wrap gap-3 items-center justify-between">

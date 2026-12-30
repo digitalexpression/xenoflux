@@ -97,7 +97,12 @@ function assertRegistered(profile, root) {
   if (profile.native?.root !== root)
     fail('Profile already has a different native home binding');
 }
-async function profileFor(store, name, description) {
+async function profileFor(store, name, description, comparisonDefaults) {
+  if (comparisonDefaults !== undefined) return store.update(data => {
+    const profile = create(data, name, description);
+    profile.comparisonDefaults = comparisonDefaults;
+    return profile;
+  });
   const data = await store.read();
   try { return find(data, name); }
   catch (error) {
@@ -189,13 +194,13 @@ export async function planHomeCreation({ store, name, base, description = '' } =
 }
 
 /** Create or safely resume a minimal registered home.  It never removes bytes. */
-export async function createHome({ store, name, base, description = '', executable, version, isAlive = alive } = {}) {
+export async function createHome({ store, name, base, description = '', executable, version, comparisonDefaults, isAlive = alive } = {}) {
   if (!store?.directory) fail('Invalid profile store');
   homeName(name);
   if (typeof description !== 'string') fail('Invalid profile description');
   await validateInputs(store, base, executable, version);
   if (typeof isAlive !== 'function') fail('Invalid setup owner inspection');
-  const profile = await profileFor(store, name, description);
+  const profile = await profileFor(store, name, description, comparisonDefaults);
   const root = setupRoot(store, base, profile);
   if (profile.native) assertRegistered(profile, root);
   const owner = { kind: 'native-home-setup', pid: process.pid, host: hostname(), runId: randomUUID(), storePath: store.directory, profileId: profile.id, root };

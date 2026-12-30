@@ -2,7 +2,7 @@ import { useEffect, useId, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { Check } from 'lucide-react';
 import { ApiError, apiGet, apiPost } from '@/api/client';
-import type { CopyPlan, CopyResult, ProfilesView } from '@/api/types';
+import type { ComparisonDefaults, CopyPlan, CopyResult, ProfilesView } from '@/api/types';
 import { Disclosure } from '@/components/controls';
 import { Loading, LoadError, Page, PageTitle } from '@/components/layout';
 import { ErrorPanel, InfoNotice, SimulatedNote, WarningAlert } from '@/components/notices';
@@ -18,10 +18,12 @@ export function CopyPreview({ mode }: { mode: 'copy' | 'create' }) {
   const skill = params.get('skill') ?? undefined;
   const newName = params.get('name') ?? '';
   const client = params.get('client') ?? undefined;
+  const keepSetup = params.get('keepSetup') ?? undefined;
+  const side = params.get('side') ?? undefined;
   const profiles = useResource(() => apiGet<ProfilesView>('/api/profiles'), 'profiles');
   const sourceId = useId();
 
-  if (mode === 'copy' && !from) {
+  if (mode === 'copy' && !from && !keepSetup) {
     const targetClient = profiles.data?.profiles.find(p => p.name === target)?.client ?? 'codex';
     const names = (profiles.data?.copySources?.[targetClient] ?? profiles.data?.profiles.map(p => p.name) ?? []).filter(n => n !== target);
     return (
@@ -41,11 +43,14 @@ export function CopyPreview({ mode }: { mode: 'copy' | 'create' }) {
       </Page>
     );
   }
-  return <PlanView key={JSON.stringify([mode, target, from, item, skill, newName, client])} mode={mode} client={client} target={target} from={from} item={item} skill={skill} newName={newName} />;
+  return <PlanView key={JSON.stringify([mode, target, from, item, skill, newName, client, keepSetup, side])} keepSetup={keepSetup} side={side} mode={mode} client={client} target={target} from={from} item={item} skill={skill} newName={newName} />;
 }
 
-function PlanView({ mode, target, from, item, skill, newName, client }: { mode: 'copy' | 'create'; client?: string; target: string; from: string; item?: string; skill?: string; newName: string }) {
-  const plan = useResource(() => mode === 'copy'
+function PlanView({ mode, target, from, item, skill, newName, client, keepSetup, side }: { keepSetup?: string; side?: string; mode: 'copy' | 'create'; client?: string; target: string; from: string; item?: string; skill?: string; newName: string }) {
+  const keepPath = mode === 'copy' ? '/api/keep-setup/copy' : '/api/keep-setup/profile';
+  const keepInput = { ref: keepSetup, side, ...(mode === 'copy' ? { target } : { name: newName }) };
+  const report = keepSetup ? '/reports/' + encodeURIComponent(keepSetup) : null;
+  const plan = useResource(() => keepSetup ? apiGet<CopyPlan>(keepPath, keepInput) : mode === 'copy'
     ? apiGet<CopyPlan>(`/api/profiles/${encodeURIComponent(target)}/copy`, { from, item, skill })
     : apiGet<CopyPlan>('/api/profiles/new', { name: newName, from, client }), JSON.stringify([mode, target, from, item, skill, newName, client]));
   const [selected, setSelected] = useState<Record<string, boolean>>({});
@@ -63,6 +68,7 @@ function PlanView({ mode, target, from, item, skill, newName, client }: { mode: 
   const clientName = data?.client === 'claude-code' ? 'Claude Code' : data?.client === 'copilot' ? 'Copilot CLI' : 'Codex';
   const empty = mode === 'create' && !data?.source;
   const applyLabel = mode === 'copy' ? `Apply ${n} change${n === 1 ? '' : 's'} to ${destination}`
+    : data?.comparisonDefaults ? `Create ${destination} with comparison settings`
     : n ? `Create ${destination} with ${n} item${n === 1 ? '' : 's'}` : `Create ${destination} without copying`;
 
   const modeText = (value: number | null) => value === null ? null : value.toString(8).padStart(4, '0');
@@ -73,7 +79,7 @@ function PlanView({ mode, target, from, item, skill, newName, client }: { mode: 
     try {
       const body = { from: data.source, items: chosen.map(entry => entry.id), planToken: data.planToken,
         manualItems: (data.manualOptions ?? []).filter(entry => manual[entry.id]).map(entry => entry.id) };
-      setResult(mode === 'copy'
+      setResult(keepSetup ? await apiPost<CopyResult>(keepPath, { ...keepInput, ...body }) : mode === 'copy'
         ? await apiPost<CopyResult>(`/api/profiles/${encodeURIComponent(target)}/copy`, body)
         : await apiPost<CopyResult>('/api/profiles/new', { ...body, client: data.client, name: destination }));
     } catch (reason) {
@@ -93,6 +99,7 @@ function PlanView({ mode, target, from, item, skill, newName, client }: { mode: 
   const crumb = mode === 'copy' ? [{ label: 'Profiles', to: '/profiles' }, { label: target }, { label: 'Copy settings from another profile' }] : [{ label: 'Profiles', to: '/profiles' }, { label: 'Create profile' }];
   return (
     <Page current="profiles" title={data?.title ?? 'Copy settings'}>
+      {report ? <Link className="self-start text-ui" to={report}>Back to comparison</Link> : null}
       {plan.error ? <LoadError error={plan.error} onRetry={plan.reload} /> : null}
       {plan.loading && !data ? <Loading label="Reading both profiles…" /> : null}
       {data ? (
@@ -100,6 +107,8 @@ function PlanView({ mode, target, from, item, skill, newName, client }: { mode: 
           <PageTitle breadcrumb={crumb} title={data.title} subtitle={data.intro} />
           {data.simulated ? <SimulatedNote>Applying and undoing are simulated; no profile files are written.</SimulatedNote> : null}
           {data.executable && !result ? <InfoNotice>{clientName} executable: <code className="font-mono wrap-anywhere">{data.executable}</code></InfoNotice> : null}
+          {!result && data.comparisonDefaults ? <DefaultsPreview value={data.comparisonDefaults} /> : null}
+          {!result && data.limitations?.map(note => <p key={note} className="hint">{note}</p>)}
           {data.origin && !result ? <InfoNotice>{data.origin}</InfoNotice> : null}
           {error ? (error.refused ? <WarningAlert live title={error.title}>{error.text}</WarningAlert> : <ErrorPanel title={error.title}>{error.text}</ErrorPanel>) : null}
           {result ? (
@@ -179,14 +188,15 @@ function PlanView({ mode, target, from, item, skill, newName, client }: { mode: 
                   <span className="font-medium">{entry.name}</span>
                   <span className="hint block">{entry.change}</span>
                 </li>)}</ul> : mode === 'create'
-                  ? <p className="hint">The new profile will use {clientName} defaults.{empty ? '' : ' Choose items above to copy settings or packages.'}</p>
+                  ? data.comparisonDefaults ? <p className="hint">Only the comparison settings shown above will be saved unless you select additional items.</p>
+                  : <p className="hint">The new profile will use {clientName} defaults.{empty ? '' : ' Choose items above to copy settings or packages.'}</p>
                   : <p className="hint">Select the settings or packages to include. Inspect file changes before applying.</p>}
               <div className="flex flex-wrap items-center gap-3">
                 {data.blocked ? null : (
                   <Button variant="primary" disabled={mode === 'copy' && !n} busy={busy} busyLabel={mode === 'copy' ? 'Applying…' : 'Creating…'} onClick={() => void apply()}
                     aria-describedby={mode === 'copy' && !n ? reasonId : undefined}>{mode === 'copy' && !n ? 'Nothing selected' : applyLabel}</Button>
                 )}
-                <Link className="btn" to="/profiles">Cancel</Link>
+                <Link className="btn" to={report ?? '/profiles'}>Cancel</Link>
                 {mode === 'copy' && !n && !data.blocked ? <span id={reasonId} className="hint">Choose at least one item.</span> : null}
               </div>
               <p className="hint">{mode === 'copy'
@@ -199,4 +209,20 @@ function PlanView({ mode, target, from, item, skill, newName, client }: { mode: 
       ) : null}
     </Page>
   );
+}
+
+function DefaultsPreview({ value }: { value: ComparisonDefaults }) {
+  const { execution, temporary } = value;
+  const rows = [['Model', execution.model], ['Reasoning effort', execution.reasoningEffort], ['Route', execution.route],
+    ['Workflow guidance', temporary?.workflow], ['Command output', temporary?.outputMode], ['Extra instructions', temporary?.instructions]];
+  return <section aria-label="Comparison settings" className="flex flex-col gap-2 min-w-0">
+    <h2 className="text-heading">Comparison settings</h2>
+    <p className="hint">These choices prefill new Xenoflux comparisons. They do not change how the client starts outside Xenoflux.</p>
+    <dl className="flex flex-col gap-2 text-ui">
+      {rows.map(([label, text]) => text ? <div key={label}>
+        <dt className="font-medium">{label}</dt>
+        <dd className="whitespace-pre-wrap wrap-anywhere">{text}</dd>
+      </div> : null)}
+    </dl>
+  </section>;
 }

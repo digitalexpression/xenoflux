@@ -318,10 +318,11 @@ export function createUiRuns({ store, defaultUserHome, context = {}, admission }
       readiness: 'Choose the Codex program in Advanced settings to preview Default. Its saved setup is not changed.' });
     profiles.push(...otherClients);
     const profileKey = ({ name, client = 'codex' }) => JSON.stringify([client, name]);
-    const bindings = new Map(data.profiles.map(profile => [profileKey(profile), profile.repositories.map(repo => repo.path)]));
+    const bindings = new Map(data.profiles.map(profile => [profileKey(profile), profile]));
     return { profiles: profiles.map(profile => {
-      const boundRepositories = bindings.get(profileKey(profile));
-      return boundRepositories ? { ...profile, boundRepositories } : profile;
+      const saved = bindings.get(profileKey(profile));
+      return saved ? { ...profile, boundRepositories: saved.repositories.map(repo => repo.path),
+        ...(saved.comparisonDefaults ? { comparisonDefaults: saved.comparisonDefaults } : {}) } : profile;
     }), repositories, defaults, simulated: false };
   }
 

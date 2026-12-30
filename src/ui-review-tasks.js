@@ -133,6 +133,7 @@ export function createUiReviewTasks({ store, defaultUserHome = homedir(), contex
       && typeof task.sourceRef === 'string' && ['starting', 'prepared', 'running', 'waiting-for-user', 'completed', 'failed', 'cancelled', 'interrupted', 'uncertain'].includes(task.status)
       && (task.implementationReviewId === undefined
         || !task.implementation && UUID.test(task.implementationReviewId))
+      && (task.groupId === undefined || UUID.test(task.groupId))
       && Number.isFinite(Date.parse(task.createdAt)) && Array.isArray(task.inputs) && task.inputs.length === 3
       && /^[a-f0-9]{64}$/.test(task.promptSha256 ?? '')
       && task.inputs.every((item, index) => item?.name === [reviewFile(task), 'report.md.audit.json', 'prompt.md'][index] && /^[a-f0-9]{64}$/.test(item.sha256 ?? ''))
@@ -358,10 +359,27 @@ export function createUiReviewTasks({ store, defaultUserHome = homedir(), contex
       willDo: ['Use the selected profile’s ordinary provider, settings and permissions.', 'Start one fresh native session and retain its recorded assistant response.'],
       never: ['Never change profile settings, trust, sign-in or client state during preparation.', 'Never retry or attach the response to another session.'], simulated: false };
   }
-  async function launch(id, ref, onDurableStart = () => {}) {
-    const preview = previews.get(id);
+  const selectionOf = (preview, client = preview.profile.client) => ({ profile: preview.profileName,
+    ...(client && client !== 'codex' ? { client } : {}), workspace: preview.repository });
+  function assertFreshPreview(preview) {
     if (!preview || Date.now() - preview.createdAt > 20 * 60_000)
       throw new UiError(409, 'This review preview expired. Review the inputs again before Start.', 'review-preview-stale');
+  }
+  /** Moves a prepared preview to a review group, which then owns its only Start. */
+  function takePreview(id) {
+    const preview = previews.get(id);
+    assertFreshPreview(preview);
+    previews.delete(id);
+    return preview;
+  }
+  /** Start accepts every reviewer at once. One waiting for a workspace may launch after the preview and catalog expire. */
+  async function acceptPreview(preview) {
+    assertFreshPreview(preview);
+    await context.validateSelection?.(selectionOf(preview), preview.execution);
+  }
+  async function launch(id, ref, onDurableStart = () => {}, accepted = null) {
+    const preview = accepted ?? previews.get(id);
+    if (!accepted) assertFreshPreview(preview);
     if (ref !== preview.ref) throw new UiError(409, 'This preview belongs to a different report.', 'review-preview-stale');
     if (closing) throw new UiError(409, 'The app is stopping. Start it again before reviewing.', 'stopping');
     const source = await resolveSource(ref, preview.implementation);
@@ -382,8 +400,8 @@ export function createUiReviewTasks({ store, defaultUserHome = homedir(), contex
           : error.code === 'profile-operation-busy' ? 'review-profile-busy' : 'review-profile-changed';
       throw new UiError(409, `Nothing started: ${errorMessage(error)}`, code);
     }
-    await context.validateSelection?.({ profile: preview.profileName, ...(freshProfile.client && freshProfile.client !== 'codex' ? { client: freshProfile.client } : {}),
-      workspace: preview.repository }, preview.execution);
+    // The native connection rechecks an accepted explicit model before it receives a turn.
+    if (!accepted) await context.validateSelection?.(selectionOf(preview, freshProfile.client), preview.execution);
     if (closing) throw new UiError(409, 'The app is stopping. Start it again before reviewing.', 'stopping');
     const taskRoot = join(root, id);
     await ensureRoot(true);
@@ -410,6 +428,7 @@ export function createUiReviewTasks({ store, defaultUserHome = homedir(), contex
       promptSha256: digest(Buffer.from(preview.effectivePrompt)), promptBytes: Buffer.byteLength(preview.effectivePrompt), includeRecordedContent: preview.includeRecordedContent,
       ...(preview.implementation ? { implementation: true, includeCheckOutput: preview.includeCheckOutput } : {}),
       ...(preview.implementationReviewId ? { implementationReviewId: preview.implementationReviewId } : {}),
+      ...(preview.groupId ? { groupId: preview.groupId } : {}),
       inputs: [
         { name: reviewFile(preview), bytes: Buffer.byteLength(freshExport.markdown), sha256: preview.reportMarkdownSha256 },
         { name: 'report.md.audit.json', bytes: Buffer.byteLength(freshExport.evidence), sha256: preview.inputReportSha256 },
@@ -615,7 +634,7 @@ export function createUiReviewTasks({ store, defaultUserHome = homedir(), contex
       finish();
     }
   }
-  async function startReviewTask(arguments_) {
+  async function startReviewTask(arguments_, accepted = null) {
     const { ref, previewToken } = arguments_ ?? {};
     const id = checkedId(previewToken);
     // Existence is authoritative before the source ref or volatile preview cache.
@@ -635,11 +654,13 @@ export function createUiReviewTasks({ store, defaultUserHome = homedir(), contex
     }
     let acknowledge, failBeforeStart, acknowledged = false;
     const ready = new Promise((resolve, reject) => { acknowledge = () => { acknowledged = true; resolve({ id }); }; failBeforeStart = reject; });
-    const operation = launch(id, ref, acknowledge);
+    const operation = launch(id, ref, acknowledge, accepted);
     starting.set(id, { ref, ready }); operations.set(id, operation);
     operation.catch(error => { if (!acknowledged) failBeforeStart(error); }).finally(() => { starting.delete(id); operations.delete(id); });
     return await ready;
   }
+  /** Resolves once the native work and its reservation cleanup have ended, whatever the result. */
+  const reviewTaskSettled = async id => { await operations.get(id)?.catch(() => {}); };
   async function respondReviewTask({ id: taskId, requestId, response } = {}) {
     const id = checkedId(taskId);
     if (typeof requestId !== 'string' || !UUID.test(requestId)) throw new UiError(400, 'Native request ID is invalid.', 'invalid-review-request');
@@ -806,6 +827,7 @@ export function createUiReviewTasks({ store, defaultUserHome = homedir(), contex
       } } : {}),
       response, ...(stage && terminal ? { [stage]: await structuredReviewView(directory, task, prompt, response) } : {}),
       ...(task.implementationReviewId ? { implementationReviewId: task.implementationReviewId } : {}),
+      ...(task.groupId ? { groupId: task.groupId } : {}),
       ...(task.profile?.client === 'copilot' && task.settingsEvidence ? { settingsEvidence: Object.fromEntries(
         ['requested', 'sent', 'confirmed', 'observed'].map(stage => [stage, task.settingsEvidence[stage] == null ? null
           : Object.fromEntries(['source', 'model', 'reasoningEffort', 'route', 'permissionMode'].map(key => [
@@ -878,5 +900,5 @@ export function createUiReviewTasks({ store, defaultUserHome = homedir(), contex
   }
 
   return { reviewTaskOptions, taskSummaries, previewReviewTask, startReviewTask, reviewTask, cancelReviewTask,
-    respondReviewTask, frozenComparison, activeJobs, assertAvailable, close };
+    takePreview, acceptPreview, reviewTaskSettled, respondReviewTask, frozenComparison, activeJobs, assertAvailable, close };
 }

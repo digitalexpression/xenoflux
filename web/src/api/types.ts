@@ -457,6 +457,7 @@ export interface ReviewsView {
   hasReviews?: boolean;
   reviewOptions?: ReviewTaskOptions;
   reviewTasks?: ReviewTaskSummary[];
+  reviewGroups?: ReviewGroupSummary[];
   topics: ReviewTopic[];
   consistency: string;
   checksAfter: { status: StatusKind; text: string; by: string }[];
@@ -590,6 +591,7 @@ export interface ReviewTaskView {
     note: string;
   };
   implementationReviewId?: string;
+  groupId?: string;
   harness?: {
     packet: string | null;
     limitations: string[];
@@ -603,6 +605,23 @@ export interface ReviewTaskView {
   limits: string[];
 }
 export interface ReviewTaskStartResponse { id: string }
+export interface ReviewGroupSummary { id: string; stage: 'implementation' | 'harness'; createdAt: string; reviewers: string[] }
+export interface ReviewGroupPreview {
+  ready: true; previewToken: string; stage: 'implementation' | 'harness'; title: string; packetSha256: string;
+  /** `waitsFor` holds the 1-based numbers of earlier reviewers whose workspace overlaps. */
+  reviewers: (ReviewTaskPreview & { waitsFor: number[] })[];
+}
+export interface ReviewGroupReviewer {
+  id: string; number: number; profile: string; client: NativeClientId; cwd: string; execution: ExecutionSelection;
+  status: ReviewTaskState | 'queued' | 'not-started';
+  recommendation: ReviewRecommendation<'both'> | null;
+  note: string | null; error: string | null; pendingRequests: number; hasTask: boolean;
+}
+export interface ReviewGroupView {
+  id: string; stage: 'implementation' | 'harness'; title: string; sourceRef: string; createdAt: string;
+  packetSha256: string; implementationReviewId?: string; reviewers: ReviewGroupReviewer[];
+  agreement: { status: 'pending' | 'agree' | 'disagree' | 'insufficient'; pending: number; validated: number; total: number };
+}
 export interface ReviewTaskDecision {
   kind?: 'approve-once' | 'approve-for-session' | 'reject';
   decision?: string | Record<string, unknown>;
@@ -644,7 +663,11 @@ export interface SavedReportsView { recent: { id: string; title: string; savedAt
 
 /* Runs */
 export type NativeClientId = 'codex' | 'claude-code' | 'copilot';
-export interface RunProfileOption { name: string; label?: string; client?: NativeClientId; readiness: string; ready: boolean;
+export interface ComparisonDefaults {
+  execution: Pick<ExecutionSelection, 'model' | 'reasoningEffort' | 'route'>;
+  temporary?: TemporarySetup;
+}
+export interface RunProfileOption { comparisonDefaults?: ComparisonDefaults; name: string; label?: string; client?: NativeClientId; readiness: string; ready: boolean;
   surface?: 'cli'; executionLocation?: 'local'; rootMode?: 'explicit' | 'implicit'; boundRepositories?: string[];
 }
 export interface RunOptions {
@@ -753,6 +776,8 @@ export interface CopyItem {
 }
 export interface ManualCopyGuidance { id: string; label: string; steps: string[] }
 export interface CopyPlan {
+  comparisonDefaults?: ComparisonDefaults;
+  limitations?: string[];
   client?: ProfileClient;
   executable?: string;
   manualOptions?: ManualCopyGuidance[];

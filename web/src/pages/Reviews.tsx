@@ -7,6 +7,7 @@ import { Disclosure } from '@/components/controls';
 import { Loading, LoadError, Page, PageTitle, useInfo } from '@/components/layout';
 import { ErrorPanel, InfoNotice } from '@/components/notices';
 import { Button } from '@/components/ui/button';
+import { ReviewGroupPanel } from '@/components/ReviewGroup';
 import { ReviewTaskPanel } from '@/components/ReviewTaskPanel';
 import { useResource } from '@/lib/useResource';
 
@@ -16,6 +17,8 @@ export function Reviews() {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const taskId = searchParams.get('task');
+  const groupId = taskId ? null : searchParams.get('group');
+  const savedReview = taskId ?? groupId;
   const info = useInfo();
   const view = useResource(() => apiGet<ReviewsView>(`/api/reports/${encodeURIComponent(ref)}/reviews`), ref);
   const data = view.data?.ref === ref ? view.data : undefined;
@@ -96,19 +99,19 @@ export function Reviews() {
     <Page current="compare" title="Reviews">
       {view.error ? <LoadError error={view.error} onRetry={view.reload} /> : null}
       {view.loading && !data ? <Loading label="Reading reviews…" /> : null}
-      {taskId ? <PageTitle breadcrumb={data ? [{ label: 'Comparisons', to: '/comparisons' }, { label: data.title, to: `/reports/${encodeURIComponent(ref)}` }, { label: 'Reviews' }] : undefined}
-        title="Reviews" subtitle="Reconnect to the saved review task and its frozen comparison." /> : data ? <PageTitle breadcrumb={[{ label: 'Comparisons', to: '/comparisons' }, { label: data.title, to: base }, { label: 'Reviews' }]} title="Reviews"
+      {savedReview ? <PageTitle breadcrumb={data ? [{ label: 'Comparisons', to: '/comparisons' }, { label: data.title, to: `/reports/${encodeURIComponent(ref)}` }, { label: 'Reviews' }] : undefined}
+        title="Reviews" subtitle={groupId ? 'Separate reviewers judged the same frozen evidence.' : 'Reconnect to the saved review task and its frozen comparison.'} /> : data ? <PageTitle breadcrumb={[{ label: 'Comparisons', to: '/comparisons' }, { label: data.title, to: base }, { label: 'Reviews' }]} title="Reviews"
           actions={<Link className="btn" to={`${base}/export`}>Export report</Link>}
           subtitle={implementationReviewId ? 'Review the setups using the saved implementation judgment and recorded evidence.' : implementation ? 'Ask a separate AI reviewer to compare the changes against the task and available evidence.' : 'Reviews are attributed annotations tied to this report’s frozen evidence. Xenoflux never judges results itself or fills in ratings.'} /> : null}
-      {data && !taskId ? <nav className="session-facets" aria-label="Review sections">
+      {data && !savedReview ? <nav className="session-facets" aria-label="Review sections">
         {data.reviewOptions ? <a href="#start-review">{implementationReviewId ? 'Harness review' : implementation ? 'Implementation review' : 'Review task'}</a> : null}
         {(data.canPrepare || data.canImport) && info?.mode !== 'demo' ? <a href="#external-reviews">External review</a> : null}
         <a href="#attached-reviews">Attached ratings</a>
       </nav> : null}
-      {data?.reviewOptions || taskId ? <ReviewTaskPanel key={`${ref}:${implementationReviewId ?? implementation}`} refId={ref} title={data?.title ?? 'Review task'}
+      {groupId ? <ReviewGroupPanel key={groupId} groupId={groupId} refId={ref} /> : data?.reviewOptions || taskId ? <ReviewTaskPanel key={`${ref}:${implementationReviewId ?? implementation}`} refId={ref} title={data?.title ?? 'Review task'}
         options={data?.reviewOptions ?? { profiles: [], workspaces: [], prompt: '', includeRecordedContent: false, defaults: { timeoutMs: null } }}
-        tasks={data?.reviewTasks ?? []} demo={info?.mode === 'demo'} implementation={implementation} implementationReviewId={implementationReviewId} /> : null}
-      {data && !taskId ? (
+        tasks={data?.reviewTasks ?? []} groups={data?.reviewGroups ?? []} demo={info?.mode === 'demo'} implementation={implementation} implementationReviewId={implementationReviewId} /> : null}
+      {data && !savedReview ? (
         <>
           {(data.canPrepare || data.canImport) && info?.mode !== 'demo' ? <section id="external-reviews" tabIndex={-1} className="review-external" aria-labelledby="external-review-title"><h2 id="external-review-title" className="text-heading">External review</h2>
           {data.canPrepare ? <section className="review-section flex flex-col gap-3" aria-labelledby="prepare-review">

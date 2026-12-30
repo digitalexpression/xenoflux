@@ -1,3 +1,4 @@
+import { pathToFileURL } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile, readFile, stat, chmod, symlink, lstat, realpath, utimes } from 'node:fs/promises';
@@ -5,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { authorizeAuditWorkspaceParent, cleanupAuditWorkspace, createAuditWorkspace, inspectAuditRepository, setAuditWorkspaceActive, snapshotAuditWorkspace } from '../src/audit-workspace.js';
+import { authorizeAuditWorkspaceParent, cleanupAuditWorkspace, createAuditWorkspace, inspectAuditRepository, localWorkspaceGit, setAuditWorkspaceActive, snapshotAuditWorkspace } from '../src/audit-workspace.js';
 import { Store, create } from '../src/profiles.js';
 import { createEngineProvider } from '../src/ui-engine.js';
 import { compareAuditWorkspaceDelta } from '../src/audit-runner.js';
@@ -433,4 +434,19 @@ test('oversized committed link targets are refused before links accumulate in me
   const pinned = await inspectAuditRepository(f.repository);
   await assert.rejects(createAuditWorkspace({ repository: f.repository, commit: pinned.commit, directory: f.workspace, owner: f.owner }), /oversized symlink/);
   await assert.rejects(stat(f.workspace), { code: 'ENOENT' });
+});
+
+test('partial clones can materialize comparison blobs while adoption stays offline', async t => {
+  const f = await fixture(t);
+  const clone = join(f.root, 'partial');
+  await command('git', ['config', 'uploadpack.allowFilter', 'true'], f.repository);
+  await command('git', ['clone', '--quiet', '--no-checkout', '--filter=blob:none', pathToFileURL(f.repository).href, clone], f.root);
+  const missing = () => command('git', ['rev-list', '--objects', '--missing=print', f.baseCommit], clone);
+  assert.match(await missing(), /^\?/m);
+  await assert.rejects(localWorkspaceGit(clone, 'show', f.baseCommit + ':README.md'));
+  assert.match(await missing(), /^\?/m);
+  const source = await inspectAuditRepository(clone, f.baseCommit);
+  assert.equal(source.commit, f.baseCommit);
+  assert.equal(source.files, 4);
+  assert.doesNotMatch(await missing(), /^\?/m);
 });

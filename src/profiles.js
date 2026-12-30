@@ -2,6 +2,7 @@ import { mkdir, open, readFile, writeFile, rename, unlink, rmdir, lstat, realpat
 import { constants } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { validateProfileComparisonDefaults } from './profile-comparison-defaults.js';
 
 function nonempty(value, label) {
   if (typeof value !== 'string' || !value.trim() || value.length > 4096) throw new Error(`${label} must be a nonempty string of at most 4096 characters`);
@@ -33,6 +34,7 @@ export function validateProfile(p) {
   namedProfileValue(p.id, 'Profile ID'); namedProfileValue(p.name, 'Profile name');
   const client = p.client === undefined ? 'codex' : p.client;
   if (!PROFILE_CLIENTS.includes(client)) throw new Error('Unsupported profile client');
+  validateProfileComparisonDefaults(p.comparisonDefaults, client);
   if (client !== 'codex' && !p.native) throw new Error('A managed client requires an explicit native home binding');
   if (typeof p.description !== 'string' || !Number.isInteger(p.revision) || p.revision < 1) throw new Error('Invalid profile metadata');
   if (p.native !== undefined) {
