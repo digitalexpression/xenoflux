@@ -520,7 +520,12 @@ export keeps Sessions for a retained session and Comparisons for a comparison.
 The component sections above own each page's composition. Lead the hub with
 the task comparison and keep its other choices equal in weight. Lead reports
 with the paired result and keep verification, completion and reviewer judgment
-separate. Setup comparisons use compact count
+separate. Keep one reviewer as the default. For several reviewers show shared
+inputs once, then each reviewer’s status, evidence, verdict and controls. Keep
+disagreements visible. Under **Your choices**, reveal code and setup actions
+only for saved sides. Show the destination and exact changes before confirmation.
+Keep copying and profile creation in their existing preview views.
+Setup comparisons use compact count
 filters and a list/detail workspace; mixed-client inventories omit equivalence
 counts and copying. Skill packages keep one file navigation panel beside a single
 ruled file-content panel. Each file keeps its comparison state, exact text and

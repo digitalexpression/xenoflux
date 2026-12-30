@@ -43,7 +43,10 @@ import { UiError } from './ui-server.js';
 import { createUiRuns } from './ui-runs.js';
 import { createUiTasks, suggestTaskChecks } from './ui-tasks.js';
 import { createUiReviewTasks } from './ui-review-tasks.js';
-import { createUiDecisions } from './ui-decisions.js';
+import { createUiReviewGroups } from './ui-review-groups.js';
+import { comparisonKey, createUiDecisions } from './ui-decisions.js';
+import { createAuditAdoption } from './audit-adoption.js';
+import { createUiKeepSetup } from './ui-keep-setup.js';
 import { createUiCatalog } from './ui-catalog.js';
 import { createStockDesktopApps } from './stock-desktop-apps.js';
 import { createManagedDesktop } from './managed-desktop.js';
@@ -442,6 +445,7 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
         ...(implementation && source.execution ? { taskText: await runs.reviewTaskText(source.execution) } : {}),
         comparisonFingerprint: source.comparisonFingerprint };
     } });
+  const reviewGroups = createUiReviewGroups({ store, reviewTasks });
   const cache = new Map();          // ref → comparison value (bounded)
   const opened = new Map();         // saved ref → { value, title, savedAt, path }
   const titles = new Map();         // session ref → task title shown to the user
@@ -745,7 +749,7 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
     return { defaultUserHome, clientId: client, sourceBinding: await binding(from), targetBinding: await binding(target) };
   }
 
-  async function copyCandidates(from, target, client, options) {
+  async function copyCandidates(from, target, client, options, { keepSetup = false } = {}) {
     let inventory, guidance = { items: [] };
     try {
       inventory = await inspectCopyProfile(store, from, { ...options, binding: options.sourceBinding, mainConversationsOnly: true });
@@ -753,6 +757,12 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
     } catch (error) { throw new UiError(422, `Couldn’t read ${from}: ${error.message}`, 'inventory-failed'); }
     let copyable = inventory.items.filter(entry => entry.copyable === true && entry.status !== 'unsupported'
       && entry.scope !== 'project' && !['project', 'db', 'runtime', 'docs'].includes(entry.category));
+    // Narrow the planner's selection before it binds item IDs to the preview.
+    // A Codex command rule can grant access even without a config override.
+    if (keepSetup && client === 'codex') {
+      copyable = copyable.filter(entry => entry.category !== 'rule' && !(entry.category === 'config'
+        && ['approval_policy', 'approvals_reviewer', 'sandbox_mode'].includes(entry.label)));
+    }
     let unavailable = [];
     if (copyable.length) {
       try {
@@ -904,6 +914,27 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
 
   const discovery = createProfileDiscovery({ store, profilesBase, defaultUserHome, stockApps,
     terminalEnvironment: runContext.terminalEnvironment ?? process.env, ...discoveryContext });
+  // A report can locate a private attempt, but cannot supply adoption inputs.
+  async function localComparison(ref) {
+    if (typeof ref !== 'string' || !ref) throw new UiError(400, 'Choose a comparison first.', 'invalid-report-ref');
+    const source = await comparisonFor(ref);
+    if (source.execution) return source;
+    const { subject } = subjectOf(source.value);
+    const execution = await runs.runForSides([subject?.left?.id, subject?.right?.id]);
+    const value = execution && await runs.comparison(execution);
+    if (!value || comparisonKey(value) !== comparisonKey(subject))
+      throw new UiError(422, 'This action needs the original local task comparison. You can still inspect the report.', 'original-comparison-unavailable');
+    return { value, execution };
+  }
+  const adoption = createAuditAdoption({ store, reportsRoot, async loadRun(ref, side) {
+    const { value } = await localComparison(ref);
+    if (!['a', 'b'].includes(side) || (await decisions.read(value)).code !== side)
+      throw new UiError(409, 'Save your implementation choice and preview it again.', 'decision-stale');
+    return (side === 'a' ? value.left : value.right).id;
+  } });
+  const keepSetup = createUiKeepSetup({ store, runs, comparisonFor: localComparison, subjectOf, decisions,
+    copyPlan: input => provider.copyPlan(input, { keepSetup: true }), copyApply: input => provider.copyApply(input),
+    createPlan: input => provider.createPlan(input, { keepSetup: true }), createApply: (input, options) => provider.createApply(input, options) });
   const provider = {
     watchProfileStops() {
       if (stopProfileWatch) return stopProfileWatch;
@@ -963,16 +994,20 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
     reviewTask: reviewTasks.reviewTask,
     cancelReviewTask: reviewTasks.cancelReviewTask,
     respondReviewTask: reviewTasks.respondReviewTask,
+    previewReviewGroup: reviewGroups.preview,
+    startReviewGroup: reviewGroups.start,
+    reviewGroup: reviewGroups.read,
+    cancelGroupReviewer: reviewGroups.cancel,
     async close() {
       closing = true;
-      const results = await Promise.allSettled([runs.close(), reviewTasks.close(), catalogs.close(), signins.close(), codexAccounts.close(), stopProfileWatch?.(), refreshingProfiles, Promise.allSettled([...activeImports, ...previewReads.values()])]);
+      const results = await Promise.allSettled([runs.close(), reviewGroups.close(), reviewTasks.close(), catalogs.close(), signins.close(), codexAccounts.close(), stopProfileWatch?.(), refreshingProfiles, Promise.allSettled([...activeImports, ...previewReads.values()])]);
       const failures = results.filter(result => result.status === 'rejected').map(result => result.reason);
       if (failures.length) throw new AggregateError(failures, failures.map(error => error.message).join('\n'));
     },
     async info() {
       let desktop = { status: 'unavailable', nativeAcceptance: 'pending' };
       try { desktop = await desktopSurface.inspect(); } catch { /* Missing vendor app remains unavailable. */ }
-      return { mode: 'engine', version, activeJobs: [...runs.activeJobs(), ...reviewTasks.activeJobs()], maxActiveJobs, activeRun: await runs.activeRun(),
+      return { mode: 'engine', version, activeJobs: [...runs.activeJobs(), ...reviewTasks.activeJobs(), ...reviewGroups.activeJobs()], maxActiveJobs, activeRun: await runs.activeRun(),
         desktop,
         features: { runs: true, copy: true, create: true, clientControls: true, profileEdits: true } };
     },
@@ -1390,13 +1425,13 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
         href: `/profiles/${encodeURIComponent(target)}/copy?from=${encodeURIComponent(source)}&skill=${encodeURIComponent(skill)}&item=${encodeURIComponent(item)}` } };
     },
 
-    async copyPlan({ target, from, item, skill }) {
+    async copyPlan({ target, from, item, skill }, policy) {
       if (!plain(target) || !plain(from)) throw new UiError(400, 'Choose the two profiles.', 'invalid-selection');
       if (target.toLowerCase() === 'default') throw new UiError(400, 'Default can be copied from, not into.', 'invalid-target');
       if (target === from) throw new UiError(400, 'Choose a different profile to copy from.', 'invalid-selection');
       const client = find(await store.read(), target).client ?? 'codex';
       const options = await copyOptions(from, target, client);
-      const { items, manual, manualOptions, endpointFingerprint } = await copyCandidates(from, target, client, options);
+      const { items, manual, manualOptions, endpointFingerprint } = await copyCandidates(from, target, client, options, policy);
       const identity = originIdentity(item);
       const wanted = identity?.name ?? skill ?? null;
       const matches = wanted ? items.filter(entry => entry.name === wanted
@@ -1455,7 +1490,7 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
       return { status: 'undone', title: 'Undone', changes: [], note: `${preview.target?.name ?? 'The profile'} is back to how it was before the copy.`, undo: null };
     },
 
-    async createPlan({ name, from, client = 'codex' }) {
+    async createPlan({ name, from, client = 'codex' }, policy) {
       if (!plain(name)) throw new UiError(400, 'Enter a name for the new profile.', 'invalid-name');
       if (!PROFILE_CLIENTS.includes(client)) throw new UiError(400, 'Choose a supported client.', 'invalid-client');
       const data = await store.read();
@@ -1463,7 +1498,7 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
         throw new UiError(409, `A profile named ${name} already exists. Choose another name.`, 'name-taken');
       const source = plain(from) ? from : null;
       const options = await copyOptions(source, null, client);
-      const candidates = source ? await copyCandidates(source, null, client, options) : { items: [], manual: [], manualOptions: [] };
+      const candidates = source ? await copyCandidates(source, null, client, options, policy) : { items: [], manual: [], manualOptions: [] };
       const verified = source ? await validateAdvancedSelection(store, source, candidates.items.map(entry => entry.id), { ...options, skipUnsafe: true }) : null;
       const exact = new Map(verified?.items.map(entry => [entry.id, entry]));
       const items = candidates.items.filter(entry => exact.has(entry.id)).map(entry => ({
@@ -1484,7 +1519,7 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
         never: ['Sign-in and credentials, conversation history, memory, trust and approvals, caches.'], blocked: null, planToken: token, simulated: false };
     },
 
-    async createApply({ name, from, client, items = [], manualItems = [], planToken, register, folder }) {
+    async createApply({ name, from, client, items = [], manualItems = [], planToken, register, folder }, { comparisonDefaults } = {}) {
       if (register === true && (client === undefined || client === 'codex')) return addExistingFolder(name, folder);
       if (!plain(name)) throw new UiError(400, 'Enter a name for the new profile.', 'invalid-name');
       if (!Array.isArray(items) || new Set(items).size !== items.length) throw new UiError(400, 'Choose items from the preview.', 'invalid-selection');
@@ -1516,12 +1551,12 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
         catch (error) { throw new UiError(422, `Couldn’t find a Codex CLI to create the profile with: ${error.message}`, 'codex-missing'); }
         await mkdir(dirname(profilesBase), { recursive: true, mode: 0o700 });
         await privateDirectory(profilesBase, true);
-        profile = (await createHome({ store, name, base: profilesBase, ...binary })).profile;
+        profile = (await createHome({ store, name, base: profilesBase, ...binary, comparisonDefaults })).profile;
       } else {
-        try { profile = await nativeProfiles.createProfile(name, selectedClient, reviewed.binary); }
+        try { profile = await nativeProfiles.createProfile(name, selectedClient, reviewed.binary, { comparisonDefaults }); }
         catch (error) { throw new UiError(422, error.message, 'native-profile-preparation-failed'); }
       }
-      const changes = [];
+      const changes = comparisonDefaults ? ['Saved the comparison settings for future Xenoflux comparisons.'] : [];
       let undo = null;
       if (items.length) {
         try {
@@ -1534,7 +1569,7 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
           if (result.id) undo = { id: result.id, explanation: 'Undo removes the copied settings and files. The profile stays registered.' };
         } catch (error) {
           // Creation and copying are separate outcomes; a failed copy keeps the created profile.
-          return { status: 'applied', title: `${name} created; its settings weren’t copied`, changes: [],
+          return { status: 'applied', title: `${name} created; its settings weren’t copied`, changes,
             note: `${copyError(error).message} You can review another copy from the profile card.`, undo: null };
         }
       }
@@ -1740,6 +1775,21 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
 
     async report({ ref }) { return reportView(ref); },
 
+    previewAdoption: adoption.preview,
+    applyAdoption: adoption.apply,
+    async revealAdoption({ ref, side }) {
+      const { workspace } = await adoption.preview({ ref, side, action: 'inspect' });
+      if (!workspace) throw new UiError(404, 'The retained workspace is no longer available.', 'workspace-unavailable');
+      try { await run('/usr/bin/open', ['-R', workspace]); }
+      catch { throw new UiError(422, 'Finder could not show the retained workspace.', 'reveal-failed'); }
+      return { workspace };
+    },
+    setupCandidate: keepSetup.candidate,
+    previewSetupCopy: keepSetup.copy,
+    applySetupCopy: keepSetup.copyApply,
+    previewSetupProfile: keepSetup.preview,
+    createSetupProfile: keepSetup.apply,
+
     async decision({ ref } = {}) {
       if (typeof ref !== 'string' || !ref) throw new UiError(400, 'Choose a report first.', 'invalid-report-ref');
       const { value } = await comparisonFor(ref);
@@ -1771,6 +1821,7 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
         hasReviews: Boolean(reviews?.reviews?.length),
         reviewOptions: await reviewTasks.reviewTaskOptions(),
         reviewTasks: (await reviewTasks.taskSummaries(comparisonFingerprint ?? packet.evidenceFingerprint)).tasks,
+        reviewGroups: await reviewGroups.summaries(comparisonFingerprint ?? packet.evidenceFingerprint),
         consistency: 'Can’t be reviewed with one pair: consistency is unmeasured.', checksAfter: presented.checksAfter };
     },
 

@@ -447,6 +447,33 @@ select **Save choices**. These preferences stay in your local Xenoflux store,
 separate from exported files. Reopening the same pair in the same order restores
 them. Saving does not apply code, change profiles or run a model.
 
+On a local task comparison, each saved side opens its own action.
+
+- **Adopt code** shows the agent's changes and can reveal the retained
+  workspace in Finder. Check the exact patch and destination before exporting
+  it or creating a local branch. Each export goes into a new private folder
+  under Xenoflux reports. Choose a new branch name that stays distinct even
+  when Git ignores case. The branch starts at the comparison's original commit
+  and adds one commit by Xenoflux. Your current branch, working files and
+  index stay in place. A cleaned workspace can still yield a patch if its
+  verified originals remain. Missing originals, changed files, ambiguous setup
+  edits and changes without an exact, safe text preview block the transfer.
+- **Keep setup** lets you preview selected items from the source profile as it
+  exists today and copy them into another profile for the same client. Use
+  **Undo this copy** to reverse that copy. To reuse verified temporary settings,
+  name a new profile and check the defaults and any additional items you select.
+  Sign-in, trust, approvals, sandbox access and Codex command rules stay
+  separate. Xenoflux blocks defaults that appear to contain credentials.
+  Check any extra instructions for private information before saving.
+  Selecting that profile prefills editable comparison settings. Changing the
+  repository resets one-off edits to the selected profiles' defaults.
+  **Restore comparison settings** loads those defaults again.
+  These defaults apply only in Xenoflux comparisons.
+
+Use **Try another setup** to compare again from the original commit. Select the
+new profile on either side, review the inputs and start a linked comparison.
+The earlier results, reviews and saved choices stay available.
+
 Comparison reports stack the paired sections in narrow windows. **Orbit comparison** connects
 the two sides through evidence such as the prompt, model and checks. Choose a
 field to see both values, then follow its link to inspect the source. Switch
@@ -549,7 +576,7 @@ reopening in Xenoflux.
 
 ## Request a review
 
-Choose **Review implementations** to ask one reviewer about the code. Check the
+Choose **Review implementations** to ask about the code. Check the
 profile, workspace, prompt and exact evidence before **Start review**. Candidate
 1 is A and candidate 2 is B. The input includes the task with any criteria and file rules,
 baseline lines in the redacted diffs, possible test edits, completion and runner
@@ -568,6 +595,15 @@ content. Imported evidence can lack the private task or code. Missing evidence
 can limit the result to **Unclear**. Xenoflux checks citation references, while
 you judge the reasoning. Unsupported answers remain attributed text. A review
 never changes **Your choices**.
+
+For a second opinion, choose **Add another reviewer** before previewing either
+stage. You can use up to four reviewers. Each starts a separate session with a
+private copy of the same evidence and uses its own tokens. Xenoflux sends no
+other answers from that stage. Overlapping workspaces run in sequence and may
+retain files from earlier sessions. Choose separate workspaces for isolation.
+Read each result as it arrives or cancel one reviewer independently. Compare
+the reasons and citations when reviewers disagree. To continue to harness
+review, choose which validated implementation judgment everyone should use.
 
 After a validated implementation judgment, choose **Review the harness**.
 Add optional setup priorities, such as minimizing intervention while preserving

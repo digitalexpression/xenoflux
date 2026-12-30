@@ -10,7 +10,7 @@ const CHOICES = new Set(['a', 'b', 'neither', 'unclear', 'undecided']);
 const EMPTY = { code: 'undecided', setup: 'undecided', rationale: '', revision: 0 };
 const text = value => typeof value === 'string' && value.length ? value : null;
 
-function comparisonKey(subject) {
+export function comparisonKey(subject) {
   const { kind, left, right, selection, comparisonId } = subject ?? {};
   if (kind !== 'audit-comparison' || !text(left?.id) || !text(right?.id))
     throw new UiError(422, 'Decisions require a report with two identified sides.', 'unsupported-decision-source');

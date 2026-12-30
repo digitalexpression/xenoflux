@@ -84,6 +84,14 @@ Recheck under the copy lock and refuse active/unresolved owners. Preview/cancel
 creates nothing and closes no client. Identical/empty changes create no transaction.
 Preserve unselected and source-absent destination state across every entry point.
 
+Keeping a setup binds the preview to the original local comparison, saved choice
+revision, client, source and destination. Use the same planner and Undo for
+selected items from the current profile. New profiles may also carry editable
+comparison defaults verified against the private request and recorded side.
+Allow only supported model, effort, route, instructions, workflow guidance and
+command output mode. Never inherit permission or approval choices, project
+trust, credentials, history or unsupported integrations.
+
 Standalone skill replacement is exact, including supported resources/scripts,
 obsolete package members, directory shape and modes. Explicit conflicts support
 keep/skip/replace. Refuse unsafe paths, ambiguous ownership, unsupported content/type
@@ -263,6 +271,21 @@ Either setup may qualify when the implementation review explicitly accepts both.
 An unclear verdict qualifies neither. Input savings require a matching measured
 direction, comparable scopes and a usage citation, independent of setup selection.
 Keep reviewer prose separate from verified measurements.
+
+Independent reviewers share one frozen packet and prompt per stage, with a
+separate private path and session per reviewer. A harness group uses one
+selected implementation judgment. Exclude peer answers. Serialize overlapping
+workspaces and preserve the ordinary reservations. Keep every pending, failed,
+cancelled or completed review independently addressable. Summarize only
+validated verdicts and never select a winner by voting.
+
+Code adoption requires the saved side and verified local originals. Bind a
+single-use preview to the repository, base, run, workspace and exact transfer.
+Recreate the post-setup and task-end trees, verify the agent delta on the pinned
+base and replay setup on that result to recover the exact task-end tree. Refuse
+drift, conflicts and inexact previews. Recheck before writing a new private
+patch or atomically creating a new local branch. Preserve the user's checkout,
+index, existing refs and comparison evidence.
 
 Store implementation and setup preferences together with an optional rationale,
 keyed by the ordered comparison evidence. Reject stale revisions. Preferences

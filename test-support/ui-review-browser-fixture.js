@@ -143,6 +143,13 @@ lines.on('line', line => {
     fs.writeFileSync(__filename + '.observed', JSON.stringify({ reportPath, reportText, prompt }));
     result({ turn: { id: turnId, status: 'inProgress' } });
     send({ jsonrpc: '2.0', method: 'turn/started', params: { threadId, turn: { id: turnId, status: 'inProgress' } } });
+    if (scenario === 'independent') {
+      const strict = (process.env.CODEX_HOME || '').includes('strict-review');
+      responseText = JSON.stringify({ verdict: strict ? 'neither' : 'both', reason: strict ? 'Neither change is complete.' : 'Both changes satisfy the task.',
+        citations: ['task', 'candidate-1.changes', 'candidate-2.changes'] });
+      completed = true;
+      return send({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } });
+    }
     if (scenario === 'structured') {
       const harness = reportPath.endsWith('/harness.json');
       responseText = JSON.stringify(harness

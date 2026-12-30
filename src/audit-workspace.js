@@ -41,11 +41,16 @@ function run(command, args, { cwd, input, maxBuffer = 8 * 1024 * 1024, env = {},
   });
 }
 
-function git(repository, ...args) {
+function workspaceGit(localOnly, repository, ...args) {
   const last = args.at(-1);
-  const options = last && typeof last === 'object' && !Array.isArray(last) ? args.pop() : {};
+  const options = last && typeof last === 'object' && !Array.isArray(last) ? { ...args.pop() } : {};
+  if (localOnly) options.env = { ...options.env, GIT_NO_LAZY_FETCH: '1' };
   return run('git', ['-C', repository, '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=/dev/null', ...args], options);
 }
+// A comparison can materialize missing blobs from a partial clone. Adoption
+// must verify the objects already present without contacting a remote.
+const git = workspaceGit.bind(null, false);
+export const localWorkspaceGit = workspaceGit.bind(null, true);
 function hash(bytes) { return createHash('sha256').update(bytes).digest('hex'); }
 function inside(parent, path) { const rel = relative(parent, path); return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel); }
 function identity(stat) { return { dev: String(stat.dev), ino: String(stat.ino) }; }
@@ -119,11 +124,11 @@ async function writeExclusive(path, value) {
   try { await handle.writeFile(Buffer.isBuffer(value) ? value : `${JSON.stringify(value, null, 2)}\n`); await handle.sync(); }
   finally { await handle.close(); }
 }
-async function getRepository(repository) {
+async function getRepository(repository, runGit = git) {
   if (typeof repository !== 'string' || !repository.trim()) throw new Error('Choose a Git repository path');
   let input;
   try { input = await realpath(repository); } catch { throw new Error('Audit repository does not exist'); }
-  const top = (await git(input, 'rev-parse', '--show-toplevel')).toString('utf8').trim();
+  const top = (await runGit(input, 'rev-parse', '--show-toplevel')).toString('utf8').trim();
   const canonical = await realpath(top);
   const info = await lstat(canonical);
   if (!info.isDirectory() || info.isSymbolicLink()) throw new Error('Audit repository root is unsafe');
@@ -162,15 +167,16 @@ async function inspectTree(repository, commit) {
 /** Resolve a committed source snapshot without changing the source repository.
  * Execution input comes from commit objects, never the working tree or index.
  */
-export async function resolveAuditRepositoryCommit(repository, revision = 'HEAD') {
-  const canonical = await getRepository(repository);
+export async function resolveAuditRepositoryCommit(repository, revision = 'HEAD', { localOnly = false } = {}) {
+  const runGit = localOnly ? localWorkspaceGit : git;
+  const canonical = await getRepository(repository, runGit);
   if (typeof revision !== 'string' || !revision.trim() || /[\0\r\n]/.test(revision)) throw new Error('Choose an explicit Git revision');
   let commit, sourceHead;
   try {
     // Resolve both names to immutable object IDs. In particular, callers must
     // pass `commit` onward instead of resolving a moving branch a second time.
-    commit = (await git(canonical, 'rev-parse', '--verify', '--end-of-options', `${revision}^{commit}`)).toString('utf8').trim();
-    sourceHead = (await git(canonical, 'rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}')).toString('utf8').trim();
+    commit = (await runGit(canonical, 'rev-parse', '--verify', '--end-of-options', `${revision}^{commit}`)).toString('utf8').trim();
+    sourceHead = (await runGit(canonical, 'rev-parse', '--verify', '--end-of-options', 'HEAD^{commit}')).toString('utf8').trim();
   }
   catch { throw new Error('Audit revision must resolve to a Git commit'); }
   return { repository: canonical, selectedRevision: revision, commit, sourceHead };
@@ -234,8 +240,8 @@ async function authority(directory, owner) {
   if (outside.privateCommit !== insideMarker.privateCommit || outside.sourceTree !== insideMarker.sourceTree
     || outside.sourceCommit !== insideMarker.sourceCommit || !/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(insideMarker.privateCommit ?? ''))
     throw new Error('Audit workspace source snapshot authority does not match');
-  const pinnedCommit = (await git(workspace.canonical, 'rev-parse', '--verify', '--end-of-options', `${insideMarker.privateCommit}^{commit}`)).toString('utf8').trim();
-  const pinnedTree = (await git(workspace.canonical, 'rev-parse', '--verify', '--end-of-options', `${insideMarker.privateCommit}^{tree}`)).toString('utf8').trim();
+  const pinnedCommit = (await localWorkspaceGit(workspace.canonical, 'rev-parse', '--verify', '--end-of-options', `${insideMarker.privateCommit}^{commit}`)).toString('utf8').trim();
+  const pinnedTree = (await localWorkspaceGit(workspace.canonical, 'rev-parse', '--verify', '--end-of-options', `${insideMarker.privateCommit}^{tree}`)).toString('utf8').trim();
   if (pinnedCommit !== insideMarker.privateCommit || pinnedTree !== insideMarker.sourceTree)
     throw new Error('Audit workspace source snapshot is unavailable or inconsistent');
   return { ids, workspace: workspace.canonical, workspaceInfo: workspace.info, parent: parent.canonical, parentRecord, outside, insideMarker,
@@ -348,9 +354,9 @@ export async function createAuditWorkspace({ repository, commit, expectedTree, d
   }
 }
 
-async function collectDiff(directory, outputDirectory, baselineCommit, retainTrackedTree = false) {
+async function collectDiff(directory, outputDirectory, baselineCommit, retainTrackedTree = false, objectEnvironment = {}) {
   const tempIndex = join(outputDirectory, `.xfx-index-${randomUUID()}`);
-  const env = { GIT_INDEX_FILE: tempIndex };
+  const env = { ...objectEnvironment, GIT_INDEX_FILE: tempIndex };
   try {
     const special = await run('find', [directory, '-path', join(directory, '.git'), '-prune', '-o', '(', '-type', 'p', '-o', '-type', 's', '-o', '-type', 'b', '-o', '-type', 'c', ')', '-print0'], { maxBuffer: 1024 * 1024 });
     if (special.length) throw new Error('Audit workspace contains an unsupported special filesystem entry');
@@ -401,6 +407,24 @@ async function collectDiff(directory, outputDirectory, baselineCommit, retainTra
     const trackedTree = retainTrackedTree ? (await git(directory, 'write-tree', { env })).toString('ascii').trim() : null;
     return { patch, records, trackedTree };
   } finally { await rm(tempIndex, { force: true }); await rm(`${tempIndex}.lock`, { force: true }); }
+}
+
+/** Recheck retained workspace identity and content using scratch Git storage. */
+export async function inspectRetainedAuditWorkspace(directory, { owner, expectedFingerprint, scratch, objects } = {}) {
+  const info = await authority(directory, owner);
+  for (const name of [ACTIVE_MARKER, 'index.lock']) {
+    try { await lstat(join(info.workspace, '.git', name)); throw new Error('Audit workspace is active'); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+  const diff = await collectDiff(info.workspace, scratch, info.baselineCommit, false, {
+    GIT_NO_LAZY_FETCH: '1', GIT_OBJECT_DIRECTORY: objects,
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: JSON.stringify(join(info.workspace, '.git', 'objects')),
+  });
+  const fingerprint = hash(Buffer.from(JSON.stringify({ patchHash: hash(diff.patch), records: diff.records })));
+  if (fingerprint !== expectedFingerprint) throw Object.assign(new Error('Retained workspace changed since capture'),
+    { code: 'workspace-changed', files: diff.records });
+  await authority(info.workspace, owner);
+  return info.workspace;
 }
 
 function labelName(label) {

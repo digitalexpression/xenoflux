@@ -40,7 +40,7 @@ export function managedNativeProfiles({ store, profilesBase, defaultUserHome = h
     return inspectCopilotExecutable(await resolveCopilotExecutable(terminalEnvironment));
   }
 
-  async function createProfile(name, client, selectedBinary) {
+  async function createProfile(name, client, selectedBinary, { comparisonDefaults } = {}) {
     const initial = await binary(client);
     if (!same(initial, selectedBinary)) throw new Error('The selected native executable changed. Review the preview again.');
     const base = profilesBase;
@@ -54,6 +54,7 @@ export function managedNativeProfiles({ store, profilesBase, defaultUserHome = h
     try {
       return await store.update(async data => {
         const profile = create(data, name, '', client);
+        if (comparisonDefaults !== undefined) profile.comparisonDefaults = comparisonDefaults;
         const root = join(base, profile.id), configRoot = join(root, 'config'), workspace = join(root, 'workspace');
         for (const directory of [root, configRoot, workspace]) {
           await mkdir(directory, { mode: 0o700 });

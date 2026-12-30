@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import { ArrowLeftRight, CircleHelp, Columns2, Equal, GitCompareArrows } from 'lucide-react';
 import type { ExecutionSelection, NativeClientId, RunProfileOption, RunRequest, Side, TemporarySetup } from '@/api/types';
 import { useExecutionCatalog, useExecutionControls } from '@/components/ExecutionFields';
@@ -89,6 +89,8 @@ export function RunSetupPair({ setups, selected, profiles, workspace, workspaceE
 }) {
   const aId = useId(), bId = useId(), autoLoadHint = useId();
   const [showTemporary, setShowTemporary] = useState(() => selectedVariations(setups).length > 0);
+  const hasTemporary = selectedVariations(setups).length > 0;
+  useEffect(() => { if (hasTemporary) setShowTemporary(true); }, [hasTemporary, selected.a, selected.b]);
   const [autoLoadModels, setAutoLoadModels] = useState(() => {
     try { return sessionStorage.getItem(AUTO_LOAD_MODELS) !== 'false'; } catch { return true; }
   });
@@ -118,6 +120,10 @@ export function RunSetupPair({ setups, selected, profiles, workspace, workspaceE
         <option value="">Choose a profile</option>
         {profiles.map(option => <option key={runProfileKey(option)} value={runProfileKey(option)}>{option.label ?? option.name}</option>)}
       </select>
+      {profile?.comparisonDefaults ? <Button variant="ghost-link" onClick={() => {
+        onProfileChange(side, selected[side]);
+        if (profile.comparisonDefaults?.temporary) setShowTemporary(true);
+      }}>Restore comparison settings</Button> : null}
       {detail ? profile?.ready ? <p id={`${id}-details`} className="sr-only">{detail}</p>
         : <p id={`${id}-details`} className="meta mt-1 wrap-anywhere">{detail}</p> : null}
     </div>;

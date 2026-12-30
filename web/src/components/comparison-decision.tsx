@@ -1,5 +1,6 @@
 import { useId, useRef, useState, type FormEvent } from 'react';
 import { ApiError, apiGet, apiPost } from '@/api/client';
+import { ComparisonActions } from './comparison-actions';
 import { Button } from '@/components/ui/button';
 import { useResource } from '@/lib/useResource';
 
@@ -102,5 +103,9 @@ export function ComparisonDecision({ refId, profiles }: { refId: string; profile
         {conflict ? <Button variant="ghost-link" onClick={reload} disabled={saved.loading}>Reload saved choices</Button> : null}
       </div> : null}
     </form> : null}
+    {value && !changed && !conflict && (['a', 'b'].includes(value.code) || ['a', 'b'].includes(value.setup))
+      ? <ComparisonActions key={value.revision} refId={refId}
+        code={value.code === 'a' || value.code === 'b' ? value.code : undefined}
+        setup={value.setup === 'a' || value.setup === 'b' ? value.setup : undefined} /> : null}
   </section>;
 }
