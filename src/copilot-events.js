@@ -6,6 +6,48 @@ export const COPILOT_REQUEST = 'copilot/permission';
 const pathText = value => typeof value === 'string' && value.startsWith('/') && value.length <= 16384 && !/[\p{Cc}\p{Cf}]/u.test(value);
 const strings = value => Array.isArray(value) && value.length <= 128 && value.every(copilotId);
 const record = value => value && typeof value === 'object' && !Array.isArray(value);
+const counter = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+const usageCode = value => typeof value === 'string' && /^[a-zA-Z0-9._:/-]{1,160}$/.test(value) ? value : null;
+
+function usageAccounting(value) {
+  if (!record(value) || !copilotId(value.sourceSessionId) || !copilotId(value.usageId) || counter(value.sequence) === null)
+    return null;
+  return { sourceSessionId: value.sourceSessionId, sequence: value.sequence, usageId: value.usageId };
+}
+
+function usageFields(data) {
+  return {
+    model: [data.responseModel, data.model].find(value => copilotId(value) && value !== 'auto') ?? null,
+    reasoningEffort: usageCode(data.reasoningEffort), auto: typeof data.isAuto === 'boolean' ? data.isAuto : null,
+    inputTokens: counter(data.inputTokens), outputTokens: counter(data.outputTokens),
+    cacheReadTokens: counter(data.cacheReadTokens), cacheWriteTokens: counter(data.cacheWriteTokens),
+    reasoningTokens: counter(data.reasoningTokens),
+    durationMs: Number.isFinite(data.duration) && data.duration >= 0 ? data.duration : null,
+    interactionType: usageCode(data.interactionType), initiator: usageCode(data.initiator),
+    accounting: usageAccounting(data.accounting),
+  };
+}
+
+function childUsage(event) {
+  const data = event?.data;
+  return event?.type === 'assistant.usage' && (data?.parentToolCallId != null
+    || data?.interactionType === 'conversation-subagent' || data?.initiator === 'sub-agent');
+}
+
+export function copilotStartupUsage(event) {
+  const data = event?.data;
+  if (event?.type !== 'assistant.usage' || event.checkpoint === true || data?.checkpoint === true || !record(data)
+    || !copilotId(event.id) || event.agentId != null || data.agentId != null || childUsage(event)
+    || event.sessionId != null && !copilotId(event.sessionId) || data.sessionId != null && !copilotId(data.sessionId))
+    return null;
+  const fields = usageFields(data);
+  if (!fields.accounting) return null;
+  const { auto, durationMs, ...usage } = fields;
+  return {
+    type: event.type, id: event.id, sessionId: event.sessionId, timestamp: copilotReplayTimestamp(event.timestamp),
+    data: { ...usage, sessionId: data.sessionId, isAuto: auto, duration: durationMs },
+  };
+}
 
 export const copilotReplayId = value => typeof value === 'string' && value.length <= 256
   && value.trim().length > 0 && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value);
@@ -66,29 +108,89 @@ export function copilotDecision(answer, request) {
 
 export function createCopilotDecoder({ sessionId, cwd, allowSessionGrant = false }) {
   const events = [], turns = [], messages = [], replayEvents = [], tools = new Map(), shells = new Map(), ids = new Set(), usage = [];
+  const turnsById = new Map(), childAgents = new Map(), subagentsByCall = new Map();
+  let sourceSequence = 0, unattributedChildUsage = 0, unattributedRootUsage = 0;
   let current = null, idle = null, error = null, lastUsage = null, finalTurn = null, childActivity = false;
-  function consume(event, { observedAt } = {}) {
+  function rememberChild(agentId, data, nativeEventId) {
+    const parentAgentId = data.parentId ?? sessionId;
+    const parent = parentAgentId === sessionId ? null : childAgents.get(parentAgentId);
+    if (!copilotId(agentId) || agentId === sessionId || childAgents.has(agentId) || !copilotId(data.toolCallId)
+      || (parentAgentId !== sessionId && !parent)) return;
+    const tool = parent ? parent.tasks.get(data.toolCallId) : tools.get(data.toolCallId);
+    if (tool?.name !== 'task' || tool.completed || tool.spawnedChild) return;
+    tool.spawnedChild = true;
+    const rootTurnId = parent?.proof.rootTurnId ?? tool.turnId;
+    childAgents.set(agentId, { proof: { agentId, parentAgentId, toolCallId: data.toolCallId, nativeEventId, rootTurnId }, tasks: new Map() });
+    subagentsByCall.set(data.toolCallId, subagentsByCall.has(data.toolCallId) ? null : agentId);
+  }
+  function consume(event, { observedAt, phase = 'task' } = {}) {
+    sourceSequence++;
     const data = event?.data;
     if (event?.checkpoint === true || data?.checkpoint === true) return;
-    if (event?.agentId || data?.agentId) { childActivity = true; return; }
-    if (!copilotId(event?.id) || ids.has(event.id) || !record(data) || typeof event.type !== 'string'
-      || event.sessionId != null && event.sessionId !== sessionId || data.sessionId != null && data.sessionId !== sessionId)
+    const envelopeAgent = event?.agentId;
+    const payloadAgent = data?.agentId;
+    const legacyParent = event?.type === 'assistant.usage' ? data?.parentToolCallId : null;
+    const childEvent = envelopeAgent != null || payloadAgent != null || childUsage(event);
+    const identityMatches = copilotId(event?.id) && !ids.has(event.id) && record(data) && typeof event.type === 'string'
+      && (event.sessionId == null || event.sessionId === sessionId) && (data.sessionId == null || data.sessionId === sessionId);
+    if (!identityMatches) {
+      if (childEvent) {
+        if (event?.type === 'assistant.usage') unattributedChildUsage++;
+        return;
+      }
       throw new Error('Unexpected Copilot event identity.');
+    }
+    if (phase === 'startup' && (childEvent || event.type !== 'assistant.usage' || data.accounting?.sourceSessionId !== sessionId)) return;
+    if (childEvent) {
+      childActivity = true;
+      if (!['subagent.started', 'tool.execution_start', 'tool.execution_complete', 'assistant.usage'].includes(event.type)) return;
+    }
     if (ids.size >= 20000) throw new Error('Copilot event limit.');
     ids.add(event.id);
     if (event.type.startsWith('subagent.')) childActivity = true;
     const nativeAt = copilotReplayTimestamp(event.timestamp);
-    const at = nativeAt ?? copilotReplayTimestamp(observedAt);
+    observedAt = copilotReplayTimestamp(observedAt);
+    const at = nativeAt ?? observedAt;
     const timing = at ? { timestampSource: nativeAt ? 'native' : 'observed' } : {};
+    const observeUsage = (agentId, turnId, attribution, fields) => {
+      usage.push({ source: event.type, nativeEventId: event.id, agentId, turnId, ...fields,
+        scope: 'request', attribution, phase, sourceSequence, nativeAt, observedAt, recordedAt: at, ...timing });
+    };
+    if (childEvent) {
+      const byCall = legacyParent != null ? subagentsByCall.get(legacyParent) : undefined;
+      const agentId = envelopeAgent ?? payloadAgent ?? byCall;
+      if (!copilotId(agentId) || agentId === sessionId || envelopeAgent != null && payloadAgent != null && envelopeAgent !== payloadAgent
+        || legacyParent != null && byCall !== agentId) {
+        if (event.type === 'assistant.usage') unattributedChildUsage++;
+        return;
+      }
+      if (event.type === 'subagent.started') rememberChild(agentId, data, event.id);
+      const child = childAgents.get(agentId);
+      if (child && event.type === 'tool.execution_start' && data.toolName === 'task' && copilotId(data.toolCallId)) {
+        if (!child.tasks.has(data.toolCallId)) child.tasks.set(data.toolCallId, { name: 'task' });
+      } else if (child && event.type === 'tool.execution_complete' && child.tasks.has(data.toolCallId)) {
+        child.tasks.get(data.toolCallId).completed = true;
+      } else if (event.type === 'assistant.usage') {
+        const fields = usageFields(data);
+        const accounting = fields.accounting?.sourceSessionId;
+        if (!child || accounting && accounting !== sessionId && accounting !== agentId) {
+          unattributedChildUsage++;
+        } else {
+          observeUsage(agentId, copilotId(data.turnId) ? data.turnId : null, 'child', fields);
+        }
+      }
+      return;
+    }
     const base = { kind: event.type, itemId: event.id, agentId: sessionId, turnId: copilotId(data.turnId) ? data.turnId : null, recordedAt: at, ...timing };
     const replay = (kind, label, fields = {}) => replayEvents.push({
       id: event.id, turnId: base.turnId, at, ...timing, kind, label, ...fields,
     });
     switch (event.type) {
       case 'assistant.turn_start':
-        if (idle || current || !copilotId(data.turnId) || turns.some(turn => turn.turnId === data.turnId)) throw new Error('Unexpected Copilot turn start.');
+          if (idle || current || !copilotId(data.turnId) || turnsById.has(data.turnId)) throw new Error('Unexpected Copilot turn start.');
         current = { agentId: sessionId, turnId: data.turnId, status: 'in-progress', recordedAt: at, observedStartedAt: at, ...timing };
         turns.push(current);
+          turnsById.set(current.turnId, current);
         events.push(base);
         replay('turn', 'Copilot turn started', { status: 'started', text: JSON.stringify({ nativeTurnId: data.turnId }) });
         lastUsage = null;
@@ -114,16 +216,22 @@ export function createCopilotDecoder({ sessionId, cwd, allowSessionGrant = false
           || data.phase == null && Array.isArray(data.toolRequests) && data.toolRequests.length === 0))
           messages.push({ id: event.id, turnId: current.turnId, text: data.content, phase: data.phase ?? null, model: copilotId(data.model) ? data.model : null });
         break;
-      case 'assistant.usage':
-        if (!current) break;
-        lastUsage = { model: [data.responseModel, data.model].find(value => copilotId(value) && value !== 'auto') ?? null,
-          reasoningEffort: copilotId(data.reasoningEffort) ? data.reasoningEffort : null, auto: typeof data.isAuto === 'boolean' ? data.isAuto : null };
-        if (lastUsage.model !== null) current.model = lastUsage.model;
-        if (lastUsage.reasoningEffort !== null) current.reasoningEffort = lastUsage.reasoningEffort;
-        usage.push({ source: event.type, nativeEventId: event.id, agentId: sessionId, turnId: current.turnId, ...lastUsage,
-          inputTokens: Number.isSafeInteger(data.inputTokens) && data.inputTokens >= 0 ? data.inputTokens : null,
-          outputTokens: Number.isSafeInteger(data.outputTokens) && data.outputTokens >= 0 ? data.outputTokens : null });
+      case 'assistant.usage': {
+        const fields = usageFields(data);
+        if (fields.accounting && fields.accounting.sourceSessionId !== sessionId) {
+          unattributedRootUsage++;
+          break;
+        }
+        // A late event may name a prior turn. Missing turn IDs cannot attach to
+        // a turn after it closes or contribute to a task's reported usage.
+        const turn = phase === 'startup' ? null : data.turnId == null ? current : turnsById.get(data.turnId);
+        observeUsage(sessionId, turn?.turnId ?? null, 'root', fields);
+        if (turn && fields.model !== null) turn.model = fields.model;
+        if (turn && fields.reasoningEffort !== null) turn.reasoningEffort = fields.reasoningEffort;
+        if (turn && (turn === current || !current && turn.turnId === finalTurn))
+          lastUsage = { model: fields.model, reasoningEffort: fields.reasoningEffort, auto: fields.auto };
         break;
+      }
       case 'tool.execution_start': {
         if (!current || data.turnId !== current.turnId || !copilotId(data.toolCallId) || tools.has(data.toolCallId)
           || !copilotId(data.toolName)) throw new Error('Unmatched Copilot tool start.');
@@ -210,6 +318,7 @@ export function createCopilotDecoder({ sessionId, cwd, allowSessionGrant = false
         source: 'copilot-sdk:tool.execution_start/tool.execution_complete' };
     });
     return { events, turns, usage, invocations, childActivity,
+      childAgents: [...childAgents.values()].map(child => child.proof), unattributedChildUsage, unattributedRootUsage,
       replayEvents: replayEvents.map(row => row.id === idle?.id ? { ...row, status: complete ? 'completed' : idle.aborted === true ? 'cancelled' : 'unknown' } : row),
       idle, complete, turnId: current?.turnId ?? finalTurn,
       observed: last.length ? { source: 'assistant.message/assistant.usage', model: [lastUsage?.model, last.at(-1).model].find(value => value && value !== 'auto') ?? null,

@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { redactValue } from './redact.js';
 
 export const nativeText = value => typeof value === 'string' && value.trim() && value.length <= 1024
   && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value) ? value : null;
@@ -54,19 +55,63 @@ function usage(value) {
   return Object.keys(out).length ? out : null;
 }
 
+const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+const identifier = value => typeof value === 'string' && /^[a-z0-9_][a-z0-9_.:@-]{0,127}$/i.test(value)
+  && redactValue(value, 'name') === value ? value : null;
+export const claudeServerName = value => typeof value === 'string' && value.length <= 128
+  && value.split(' ').every(identifier) && redactValue(value, 'name') === value ? value : null;
+export const claudeUsageModel = value => typeof value === 'string' && value.length <= 128
+  && identifier(value.replace(/\[\d+[km]\]$/i, '')) && redactValue(value, 'name') === value ? value : null;
+const inventoryList = (value, project = identifier) => {
+  if (!Array.isArray(value) || value.length > 256) return null;
+  const rows = value.map(project);
+  return rows.every(row => row !== null) ? rows : null;
+};
+
+function startupInventory(frame) {
+  const row = (value, key, details, validate = identifier) => {
+    const name = validate(value?.[key]);
+    return name ? { name, ...Object.fromEntries(details.map(field => [field, identifier(value[field])])) } : null;
+  };
+  return {
+    tools: inventoryList(frame.tools),
+    skills: inventoryList(frame.skills),
+    agents: inventoryList(frame.agents),
+    mcpServers: inventoryList(frame.mcp_servers, value => row(value, 'name', ['status', 'source'], claudeServerName)),
+    plugins: inventoryList(frame.plugins, value => row(value, 'name', ['version'])),
+    pluginErrors: inventoryList(frame.plugin_errors, value => row(value, 'plugin', ['type'])),
+  };
+}
+
+function queryUsage(value) {
+  if (!object(value)) return null;
+  const entries = Object.entries(value);
+  if (!entries.length || entries.length > 128) return null;
+  const keys = ['inputTokens', 'outputTokens', 'cacheReadInputTokens', 'cacheCreationInputTokens', 'thinkingTokens'];
+  const rows = [];
+  for (const [model, entry] of entries) {
+    if (!claudeUsageModel(model) || !object(entry)) return null;
+    const values = Object.fromEntries(keys.map(key => [key, count(entry[key])]));
+    if (values.outputTokens !== null && values.thinkingTokens > values.outputTokens) values.thinkingTokens = null;
+    rows.push({ model, values });
+  }
+  return rows.some(row => Object.values(row.values).some(value => value !== null)) ? rows : null;
+}
+
 export function createClaudeDecoder({ sessionId, promptId, workspace }) {
   const tools = new Map(), requests = new Set(), events = [], assistant = [], replayRows = [], seenItems = new Set();
-  let init = null, result = null, turnId = null, sourceLine = 0, observedModel = null;
-  let timing = {};
+  let init = null, inventory = null, result = null, turnId = null, sourceLine = 0, observedModel = null, resetObserved = false;
+  let timing = {}, observedAt;
   function event(kind, values = {}, replay) {
     if (events.length >= 10000) throw new Error('Claude event limit exceeded');
     events.push({ kind, agentId: sessionId, turnId, source: 'claude-agent-sdk', sourceLine,
+      ...(observedAt ? { observedAt } : {}),
       ...(timing.timestamp ? { recordedAt: timing.timestamp, timestampSource: timing.timestampSource } : {}), ...values });
     if (replay) replayRows.push({ timestamp: null, ...timing, ...replay });
   }
   function consume(frame, clock = {}) {
     sourceLine++;
-    timing = clock;
+    ({ observedAt, ...timing } = clock);
     if (!object(frame) || !nativeText(frame.type)) throw new Error('Invalid Claude event');
     if (frame.type === 'tool_progress' && (frame.session_id !== sessionId || !tools.has(frame.tool_use_id)
       || frame.parent_tool_use_id != null)) {
@@ -86,7 +131,17 @@ export function createClaudeDecoder({ sessionId, promptId, workspace }) {
         throw new Error('Claude did not confirm the selected workspace and native account route');
       init = { source: 'claude-system-init', model: nativeText(frame.model), permissionMode: nativeText(frame.permissionMode),
         reasoningEffort: nativeText(frame.effort), version: nativeText(frame.claude_code_version), cwd: frame.cwd };
+      inventory = { source: 'claude-system-init', agentId: sessionId, turnId, sourceLine, ...startupInventory(frame) };
       event('claude-system-init', { itemId: nativeText(frame.uuid) });
+      return;
+    }
+    if (frame.type === 'conversation_reset') resetObserved = true;
+    if (frame.type === 'system' && frame.subtype === 'compact_boundary' && init && frame.parent_tool_use_id == null) {
+      const metadata = frame.compact_metadata;
+      event('claude-compaction', { itemId: identifier(frame.uuid),
+        trigger: ['manual', 'auto'].includes(metadata?.trigger) ? metadata.trigger : null,
+        preTokens: count(metadata?.pre_tokens), postTokens: count(metadata?.post_tokens),
+        durationMs: count(metadata?.duration_ms) });
       return;
     }
     if (frame.type === 'assistant') {
@@ -144,8 +199,19 @@ export function createClaudeDecoder({ sessionId, promptId, workspace }) {
       result = { id: nativeText(frame.uuid), complete: frame.subtype === 'success' && frame.is_error === false,
         subtype: nativeText(frame.subtype), text: body(frame.result), usage: usage(frame.usage),
         durationMs: Number.isFinite(frame.duration_ms) && frame.duration_ms >= 0 ? frame.duration_ms : null,
-        reasoningEffort: nativeText(frame.effort) };
-      event('claude-result', { itemId: result.id, status: result.complete ? 'completed' : 'failed' });
+        reasoningEffort: nativeText(frame.effort), sourceLine };
+      // The ledger is cumulative. A reset, alternate prompt, or resumed query cannot use a zero baseline.
+      const exactPromptList = isDeepStrictEqual(frame.user_message_uuids, [promptId]);
+      const exactPrompt = frame.user_message_uuid === promptId || frame.user_message_uuid == null && exactPromptList;
+      if (result.complete && !resetObserved && exactPrompt
+        && (frame.user_message_uuids === undefined || exactPromptList)
+        && frame.parent_tool_use_id == null && !frame.resume_reason && !frame.local_command
+        && (frame.result_index == null || frame.result_index === 0)
+        && (frame.queued_turn_count == null || frame.queued_turn_count === 0))
+        result.queryUsage = queryUsage(frame.modelUsage);
+      event('claude-result', { itemId: result.id, status: result.complete ? 'completed' : 'failed',
+        apiDurationMs: count(frame.duration_api_ms), mainLoopTurns: count(frame.num_turns),
+        permissionDenials: Array.isArray(frame.permission_denials) ? frame.permission_denials.length : null });
     }
   }
   function request(name, input, meta, comparison = false) {
@@ -163,6 +229,6 @@ export function createClaudeDecoder({ sessionId, promptId, workspace }) {
     return { request: { id, method: CLAUDE_REQUEST, params }, item: { id: itemId, name, input: structuredClone(tool.input) }, sessionUpdate };
   }
   return { consume, request, events, tools, assistant, replayRows,
-    get init() { return init; }, get result() { return result; }, get turnId() { return turnId; },
+    get init() { return init; }, get inventory() { return inventory; }, get result() { return result; }, get turnId() { return turnId; },
     get observedModel() { return observedModel; } };
 }

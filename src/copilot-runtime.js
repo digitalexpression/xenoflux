@@ -206,7 +206,7 @@ export function createCopilotRuntime({ launch: launchWorker = startWorker, acqui
     }, settingsEvidence: createSettingsEvidence({ requested: { source: 'frozen-execution-selection', ...execution,
       ...(mode ? { permissionMode: mode } : {}), ...(networkAccess === undefined ? {} : { networkAccess }),
       ...(autonomous ? { autonomous: true } : {}) } }) };
-    let decoder, sessionId, failure, nativeAborted = false, timedOut = false, worker;
+    let decoder, sessionId, failure, nativeAborted = false, timedOut = false, worker, startupUsageOmitted = 0;
     let sequence = Promise.resolve();
     const requests = new Map(), controls = new AbortController();
     const cancel = () => {
@@ -260,6 +260,13 @@ export function createCopilotRuntime({ launch: launchWorker = startWorker, acqui
           capture.effectiveSettings = value.confirmed;
           capture.checkpoint = 'native-session-started';
           await onSession(run, capture);
+        } else if (message.type === 'autonomous-input-required' && autonomous && sessionId) {
+          if (!run.warnings.includes(message.type)) run.warnings.push(message.type);
+        } else if (message.type === 'startup-usage') {
+          if (!decoder) throw new Error('Copilot usage arrived before the session checkpoint.');
+          startupUsageOmitted = message.value.omitted;
+          for (const { event, observedAt } of message.value.observations)
+            decoder.consume(event, { observedAt, phase: 'startup' });
         } else if (message.type === 'event') {
           if (!decoder) throw new Error('Copilot event arrived before the session checkpoint.');
           const action = decoder.consume(message.value, { observedAt });
@@ -305,7 +312,8 @@ export function createCopilotRuntime({ launch: launchWorker = startWorker, acqui
       exitCode: result.failure || failure ? null : 0, signal: null, elapsedMs, pid: result.processIdentity?.pid ?? null,
       processIdentity: result.processIdentity, shutdown: { ...result.shutdown, nativeAbortedIdle: nativeAborted }, output: result.output };
     run.status = completed ? 'ready' : 'partial';
-    run.outcome = { status: completed ? 'native-claim' : 'unknown', nativeTurnStatus: completed ? 'completed' : null };
+    run.outcome = { status: completed ? 'native-claim' : 'unknown',
+      nativeTurnStatus: completed ? 'completed' : nativeAborted || signal?.aborted || timedOut ? 'interrupted' : null };
     run.reason = reason;
     run.metrics.wallMs = elapsedMs;
     run.metrics.processElapsedMs = elapsedMs;
@@ -316,6 +324,10 @@ export function createCopilotRuntime({ launch: launchWorker = startWorker, acqui
       run.turns = decoded.turns;
       run.agents[0].terminal = !!decoded.idle;
       run.usage.observations = decoded.usage;
+      run.usage.childAgents = decoded.childAgents;
+      run.usage.unattributedChildUsage = decoded.unattributedChildUsage;
+      run.usage.unattributedRootUsage = decoded.unattributedRootUsage;
+      run.usage.startupUsageOmitted = startupUsageOmitted;
       run.coverage.usage = decoded.usage.length ? 'partial' : 'unavailable';
       const rootCoverage = completed && !decoded.childActivity;
       if (rootCoverage && decoded.events.every(event => event.recordedAt)) run.coverage.timeline = 'observed';

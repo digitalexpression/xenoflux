@@ -35,6 +35,22 @@ const changed = (before, after, logical) => {
   if (logical) assert.ok(compareAuditProfileSettings(before, after).changedPaths.some(path => path.endsWith(logical)));
 };
 
+test('a large Claude skill sync still fingerprints staged and active files', async t => {
+  const f = await fixture(t);
+  const staging = join(f.container, '.staging');
+  await mkdir(staging, { mode: 0o700 });
+  for (const dir of [f.skill, staging]) {
+    for (let batch = 0; batch < 16; batch++) {
+      await Promise.all(Array.from({ length: 64 }, (_, i) =>
+        writeFile(join(dir, 'resource-' + (64 * batch + i)), '', { mode: 0o600 })));
+    }
+  }
+  const before = await f.snap();
+  assert.equal(before.status, 'ready');
+  await writeFile(join(staging, 'resource-1023'), 'changed');
+  changed(before, await f.snap(), '/.staging/resource-1023');
+});
+
 test('validated sync metadata uses v2 and tolerates touches, equal atomic rewrites and round stamps', async t => {
   const f = await fixture(t), before = await f.snap();
   assert.equal(auditSettingsIdentity(before).algorithm, 'sha256-settings-metadata-v2');

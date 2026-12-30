@@ -87,6 +87,23 @@ test('Claude and Copilot update the expected native stores and retain unrelated 
   assert.equal((await f.inspect()).status, 'trusted');
 });
 
+test('Copilot managed config header survives trust inspection and an approved addition', async t => {
+  const f = await fixture(t, 'copilot');
+  const header = '// User settings belong in settings.json.\r\n// This file is managed automatically.\r\n';
+  const original = header + JSON.stringify({ trustedFolders: ['/old'], url: 'https://example.test' });
+  await writeFile(f.path, original, { mode: 0o600 });
+  const plan = await f.inspect();
+  assert.equal(plan.status, 'needs-trust');
+  assert.equal(await readFile(f.path, 'utf8'), original);
+  await f.apply(plan);
+  const saved = await readFile(f.path, 'utf8');
+  assert.ok(saved.startsWith(header));
+  assert.deepEqual(JSON.parse(saved.slice(header.length)), { trustedFolders: ['/old', f.repository], url: 'https://example.test' });
+  assert.equal((await f.inspect()).status, 'trusted');
+  await writeFile(f.path, header + '{');
+  await assert.rejects(f.inspect(), /unsafe/);
+});
+
 test('config changes and repository replacements invalidate reviewed trust', async t => {
   const f = await fixture(t);
   let plan = await f.inspect();

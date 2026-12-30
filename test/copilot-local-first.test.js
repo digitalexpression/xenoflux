@@ -4,7 +4,7 @@ import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rm, symlink
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createCopilotRuntime } from '../src/copilot-runtime.js';
+import { fixtureCopilotRuntime } from '../test-support/copilot-fixture-runtime.js';
 import { copilotAccountRoute, resolveCopilotProfile } from '../src/copilot-profile.js';
 import { resolveAuditExecutionProfile } from '../src/audit-profile.js';
 import { readAuditRecord } from '../src/audit-experiment-store.js';
@@ -45,7 +45,7 @@ async function fixture(t, config = {}, workspace) {
   const paths = { stdoutPath: join(evidence, 'native.stdout'), stderrPath: join(evidence, 'native.stderr') };
   const methods = async directory => (await readFile(join(directory ?? evidence, 'fixture-rpc.jsonl'), 'utf8'))
     .trim().split('\n').map(line => JSON.parse(line).method);
-  return { root, home, evidence, profile, paths, methods };
+  return { root, home, evidence, profile, paths, methods, runtime: fixtureCopilotRuntime(root) };
 }
 
 const failures = [
@@ -60,7 +60,7 @@ const failures = [
 test('pre-send readiness failures carry fixed stages, safe reasons and exact joined shutdown', async t => {
   for (const [index, [stage, config, reason]] of failures.entries()) await t.test(stage + ' ' + index, async t => {
     const f = await fixture(t, config), checkpoints = [];
-    const result = await createCopilotRuntime().capture({ executionMode: 'profile', profile: f.profile, workspace: f.profile.cwd,
+    const result = await f.runtime.capture({ executionMode: 'profile', profile: f.profile, workspace: f.profile.cwd,
       task: 'Inert fixture prompt.', execution: { model: 'auto', route: 'balance', permissionMode: 'manual' },
       processOptions: { ...f.paths, env: f.profile.env, timeoutMs: 5000 }, onSession: run => { checkpoints.push(run); } });
     assert.equal(result.run.reason, reason);
@@ -80,7 +80,7 @@ test('pre-send readiness failures carry fixed stages, safe reasons and exact joi
 test('ordinary inherited settings and explicit Auto/manual settings both reach one inert send', async t => {
   for (const execution of [undefined, { model: 'auto', route: 'balance', permissionMode: 'manual' }]) await t.test(execution ? 'explicit' : 'inherited', async t => {
     const f = await fixture(t);
-    const result = await createCopilotRuntime().capture({ executionMode: 'profile', profile: f.profile, workspace: f.profile.cwd,
+    const result = await f.runtime.capture({ executionMode: 'profile', profile: f.profile, workspace: f.profile.cwd,
       task: 'Inert fixture prompt.', execution, processOptions: { ...f.paths, env: f.profile.env, timeoutMs: 5000 }, onSession: () => {} });
     assert.equal(result.response.status, 'complete');
     assert.equal(result.process.shutdown.groupTerminated, true);
@@ -105,8 +105,8 @@ test('the normal controller retains a safe model-stage failure and releases a jo
   t.after(() => base.close());
   const f = await fixture(t, { failureMethod: 'session.model.getCurrent' }, base.repository);
   const provider = createEngineProvider({ store: base.store, reportsRoot: base.reportsRoot,
-    reviewContext: { resolveProfile: async () => f.profile, recheckProfile: async () => f.profile },
-    runContext: { ...base.runContext, resolveProfile: (store, selection, options) => selection.client === 'copilot' ? f.profile
+    reviewContext: { clientRuntimes: { copilot: f.runtime }, resolveProfile: async () => f.profile, recheckProfile: async () => f.profile },
+    runContext: { ...base.runContext, clientRuntimes: { copilot: f.runtime }, resolveProfile: (store, selection, options) => selection.client === 'copilot' ? f.profile
       : resolveAuditExecutionProfile(store, selection, options) } });
   t.after(() => provider.close());
   const preview = await provider.runPreview({ task: 'Inert fixture prompt.', a: 'Readiness', b: 'baseline', clients: { a: 'copilot' },
@@ -142,7 +142,7 @@ test('the normal controller retains a safe model-stage failure and releases a jo
 
 test('a fixed cwd failure stage does not imply an unobserved process join', async t => {
   const f = await fixture(t, { wrongCwd: true, escapedDescendant: true });
-  const result = await createCopilotRuntime().capture({ executionMode: 'profile', profile: f.profile, workspace: f.profile.cwd,
+  const result = await f.runtime.capture({ executionMode: 'profile', profile: f.profile, workspace: f.profile.cwd,
     task: 'Inert fixture prompt.', processOptions: { ...f.paths, env: f.profile.env, timeoutMs: 5000 },
     onSession: () => assert.fail('No native session checkpoint was received.') });
   assert.equal(result.capture.errors[0].stage, 'cwd-confirmation');
@@ -155,7 +155,7 @@ test('a fixed cwd failure stage does not imply an unobserved process join', asyn
 test('a fresh native start confirms cwd even when the session metadata lookup is empty', async t => {
   for (const startBeforeResponse of [false, true]) await t.test(startBeforeResponse ? 'early start' : 'start after create', async t => {
     const f = await fixture(t, { noMetadata: true, startBeforeResponse });
-    const result = await createCopilotRuntime().capture({ executionMode: 'profile', profile: f.profile, workspace: f.profile.cwd,
+    const result = await f.runtime.capture({ executionMode: 'profile', profile: f.profile, workspace: f.profile.cwd,
       task: 'Inert fixture prompt.', processOptions: { ...f.paths, env: f.profile.env, timeoutMs: 5000 }, onSession: () => {} });
     assert.equal(result.response.status, 'complete');
     assert.equal(result.process.shutdown.groupTerminated, true);
@@ -169,7 +169,7 @@ test('missing, child, foreign and duplicate starts cannot confirm the owned cwd'
   for (const config of [{ noSessionStart: true }, { childSessionStart: true }, { wrongStartSession: true }, { duplicateSessionStart: true }]) {
     await t.test(Object.keys(config)[0], async t => {
       const f = await fixture(t, config), checkpoints = [];
-      const result = await createCopilotRuntime().capture({ executionMode: 'profile', profile: f.profile, workspace: f.profile.cwd,
+      const result = await f.runtime.capture({ executionMode: 'profile', profile: f.profile, workspace: f.profile.cwd,
         task: 'Inert fixture prompt.', processOptions: { ...f.paths, env: f.profile.env, timeoutMs: 1200 },
         onSession: run => { checkpoints.push(run); } });
       assert.equal(result.capture.errors[0].stage, 'cwd-confirmation');
@@ -184,7 +184,7 @@ test('missing, child, foreign and duplicate starts cannot confirm the owned cwd'
 
 test('captured marker shapes reach normalized replay and a verified root task-end through the pinned SDK', async t => {
   const f = await fixture(t, { capturedMarker: true, noTools: false }), taskEnds = [];
-  const result = await createCopilotRuntime().capture({ executionMode: 'profile', profile: f.profile, workspace: f.profile.cwd,
+  const result = await f.runtime.capture({ executionMode: 'profile', profile: f.profile, workspace: f.profile.cwd,
     task: 'Inert fixture prompt.', processOptions: { ...f.paths, env: f.profile.env, timeoutMs: 5000 },
     onSession: () => {}, onTaskEnd: evidence => { taskEnds.push(evidence); } });
   assert.equal(result.response.status, 'complete');

@@ -127,7 +127,10 @@ function safePath(value, run) {
 function nativeCompletion(run, actors) {
   const roots = actors.filter(actor => actor.parentId === null);
   const rootId = id(run?.source?.threadId ?? run?.source?.nativeSessionId ?? run?.task?.nativeThreadId) ?? (roots.length === 1 ? roots[0].id : null);
-  const statuses = list(run?.turns).filter(turn => turn?.agentId === rootId).map(turn => turn.status);
+  // Copilot's assistant.turn_end closes one inference step. Only the
+  // adapter can confirm completion of the whole submitted task.
+  const statuses = run?.source?.kind === 'copilot-sdk-stdio' ? []
+    : list(run?.turns).filter(turn => turn?.agentId === rootId).map(turn => turn.status);
   statuses.push(run?.task?.nativeTurnStatus, run?.outcome?.task?.nativeTurnStatus, run?.outcome?.nativeTurnStatus);
   if (statuses.some(value => ['failed', 'interrupted', 'cancelled', 'aborted'].includes(value))) return 'failed';
   return statuses.includes('completed') ? 'completed' : 'unknown';

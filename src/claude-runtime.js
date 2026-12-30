@@ -143,16 +143,24 @@ function compareModel(model, selected) {
   return !selected || model === selected.model || model === selected.resolvedModel;
 }
 
+// Newer clients stamp stdout frames with their write time. It is metadata
+// only, never evidence of session ownership or task completion.
+function receiptSize(frame, size) {
+  if (!Object.hasOwn(frame, 'written_at')) return Object.keys(frame).length === size;
+  return Object.keys(frame).length === size + 1 && typeof frame.written_at === 'string'
+    && claudeTimestamp(frame.written_at) === frame.written_at;
+}
+
 function ownedCommandReceipt(frame, sessionId, promptId) {
   return frame.type === 'command_lifecycle' && frame.session_id === sessionId && frame.command_uuid === promptId
-    && Object.keys(frame).length === 5
+    && receiptSize(frame, 5)
     && ['type', 'session_id', 'command_uuid', 'state', 'uuid'].every(key => Object.hasOwn(frame, key))
     && typeof frame.uuid === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(frame.uuid);
 }
 
 function ownedHostIdle(frame, sessionId) {
   return frame.type === 'system' && frame.subtype === 'session_state_changed' && frame.state === 'idle'
-    && frame.sdk_host_only === true && frame.session_id === sessionId && Object.keys(frame).length === 6
+    && frame.sdk_host_only === true && frame.session_id === sessionId && receiptSize(frame, 6)
     && ['type', 'subtype', 'state', 'sdk_host_only', 'session_id', 'uuid'].every(key => Object.hasOwn(frame, key))
     && typeof frame.uuid === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[a-f0-9]{12}$/i.test(frame.uuid);
 }
@@ -260,8 +268,9 @@ export function createClaudeRuntime({ loadQuery = sdkQuery, processOwner = ownCl
         capture.commandClosure.hostIdleObserved = true;
         return;
       }
-      const receivedAt = new Date().toISOString(), nativeTimestamp = claudeTimestamp(frame.timestamp);
-      decoder.consume(frame, { timestamp: nativeTimestamp ?? receivedAt, timestampSource: nativeTimestamp ? 'native' : 'observed' });
+      const receivedAt = new Date().toISOString(), nativeTimestamp = claudeTimestamp(frame.timestamp) ?? claudeTimestamp(frame.written_at);
+      decoder.consume(frame, { timestamp: nativeTimestamp ?? receivedAt, timestampSource: nativeTimestamp ? 'native' : 'observed',
+        observedAt: receivedAt });
       if (frame.type === 'assistant' && frame.parent_tool_use_id == null && ASSISTANT_ERRORS.has(frame.error))
         assistantError = frame.error;
       if (frame.type === 'result') {
@@ -288,6 +297,7 @@ export function createClaudeRuntime({ loadQuery = sdkQuery, processOwner = ownCl
         capture.sessionBinding.status = 'native-confirmed';
         capture.settingsEvidence.confirmed = confirmed;
         capture.effectiveSettings = confirmed;
+        run.claudeStartupInventory = decoder.inventory;
         capture.checkpoint = 'session';
         run.agents = [{ id: sessionId, sessionId, parentId: null, depth: 0, role: 'root', status: 'running' }];
       }
@@ -319,6 +329,7 @@ export function createClaudeRuntime({ loadQuery = sdkQuery, processOwner = ownCl
     } });
     async function permission(name, input, meta) {
       if (!sent || !onNativeRequest || probe || readiness || autonomous) {
+        if (sent && autonomous && !run.warnings.includes('autonomous-input-required')) run.warnings.push('autonomous-input-required');
         requestStop(new Error('Claude requested user input without an available approval handler'));
         return null;
       }
@@ -499,7 +510,13 @@ export function createClaudeRuntime({ loadQuery = sdkQuery, processOwner = ownCl
       success: tool.status === 'completed' ? true : ['failed', 'stopped-while-running'].includes(tool.status) ? false : null });
     if (result?.usage) {
       run.coverage.usage = 'partial';
-      run.usage.observations.push({ source: 'claude-sdk-result', scope: 'single-submission', values: result.usage });
+      run.usage.observations.push({ source: 'claude-sdk-result', scope: 'single-submission', agentId: sessionId,
+        turnId: decoder.turnId, sourceLine: result.sourceLine, nativeEventId: result.id, values: result.usage });
+    }
+    if (sessionObserved && sent && complete && !failure && result?.queryUsage) {
+      run.coverage.usage = 'partial';
+      run.usage.observations.push({ source: 'claude-sdk-model-usage', scope: 'query-pipeline', agentId: sessionId,
+        turnId: decoder.turnId, sourceLine: result.sourceLine, nativeEventId: result.id, models: result.queryUsage });
     }
     run.outcome.status = complete ? 'completed' : cancellation ? 'interrupted' : 'unknown';
     run.outcome.nativeTurnStatus = complete ? 'completed' : cancellation ? 'interrupted' : result ? 'failed' : null;
