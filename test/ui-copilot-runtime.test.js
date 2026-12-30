@@ -8,6 +8,7 @@ import test from 'node:test';
 import { createUiRunsFixture } from '../test-support/ui-runs-fixture.js';
 import { inspectAuditReservation, readAuditRecord, releaseAuditProfileReservation } from '../src/audit-experiment-store.js';
 import { resolveCopilotProfile, copilotAccountRoute, copilotExecutableIdentity } from '../src/copilot-profile.js';
+import { fixtureCopilotRuntime } from '../test-support/copilot-fixture-runtime.js';
 import { createCopilotRuntime } from '../src/copilot-runtime.js';
 import { createEngineProvider } from '../src/ui-engine.js';
 import { startUiServer } from '../src/ui-server.js';
@@ -66,7 +67,7 @@ async function setup(t, { wrongCwd = false, escapedDescendant = false, defaultRu
       route: copilotAccountRoute(profile.environmentBinding), expiresAt: Number.MAX_SAFE_INTEGER };
     return profile;
   } };
-  const runtime = createCopilotRuntime();
+  const runtime = fixtureCopilotRuntime(root);
   const reservations = [];
   const clientRuntimes = defaultRuntime ? { copilot: createCopilotRuntime({ launch: fixtureDefaultLaunch }) }
     : productRouting ? { copilot: { ...runtime, async capture(options) {
@@ -75,14 +76,14 @@ async function setup(t, { wrongCwd = false, escapedDescendant = false, defaultRu
       return runtime.capture(options);
     } } } : escapedDescendant ? { copilot: createCopilotRuntime({
       acquireAccount: async () => ({ run: action => action(), release: async () => {} }),
-    }) } : undefined;
+    }) } : { copilot: runtime };
   const accessOptions = { inspectResources: async () => [], processSnapshot: async () => [] };
   const fixtureResolvers = productRouting ? {} : { profileResolvers };
-  const provider = createEngineProvider({ store, defaultUserHome, reportsRoot: base.reportsRoot,
+  const provider = createEngineProvider({ store, defaultUserHome, copilotRuntime: runtime, reportsRoot: base.reportsRoot,
     lockOptions: { lockPath: join(root, 'operation') },
     runContext: { ...base.runContext, terminalEnvironment, ...fixtureResolvers, clientRuntimes },
     reviewContext: { terminalEnvironment, ...fixtureResolvers, accessOptions, clientRuntimes, lockOptions: { lockPath: join(root, 'operation') } },
-    catalogContext: { terminalEnvironment, ...fixtureResolvers } });
+    catalogContext: { terminalEnvironment, ...fixtureResolvers, discoveries: { copilot: runtime.discover } } });
   t.after(() => provider.close());
   return { ...base, store, provider, managed, defaultRoot, invocationLog, reservations };
 }

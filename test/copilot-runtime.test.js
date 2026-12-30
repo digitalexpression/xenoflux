@@ -3,9 +3,10 @@ import { copyFile, chmod, mkdtemp, mkdir, readFile, realpath, rm, symlink, write
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fixtureCopilotRuntime } from '../test-support/copilot-fixture-runtime.js';
 import { createClientRuntime } from '../src/client-runtime.js';
 import { decodeCopilotCatalog, selectCopilotSettings } from '../src/copilot-catalog.js';
-import { copilotDecision, copilotPermission } from '../src/copilot-events.js';
+import { copilotDecision, copilotPermission, createCopilotDecoder } from '../src/copilot-events.js';
 import { assertCopilotEnvironment, copilotAccountRoute, resolveCopilotProfile } from '../src/copilot-profile.js';
 import { assertCopilotSessionSelection, createCopilotRuntime } from '../src/copilot-runtime.js';
 import { importCopilotTranscript } from '../src/copilot-transcript.js';
@@ -46,11 +47,11 @@ async function setup(t) {
 }
 
 test('Copilot account status is bounded metadata even before an explicit profile is qualified', async t => {
-  const { workspace, profileFor, evidence } = await setup(t);
+  const { root, workspace, profileFor, evidence } = await setup(t);
   const profile = await profileFor('SignedOut', { signedOut: true });
   delete profile.accountQualification;
   const paths = await evidence('status');
-  assert.deepEqual(await createCopilotRuntime().accountStatus({ ...paths, profile, workspace }),
+  assert.deepEqual(await fixtureCopilotRuntime(root).accountStatus({ ...paths, profile, workspace }),
     { state: 'signed-out', version: '1.0.107' });
   const rows = await paths.log();
   assert.ok(rows.some(row => row.method === 'auth.getStatus'));
@@ -67,7 +68,7 @@ test('managed Copilot refuses a GitHub CLI host file redirected outside the prof
   await writeFile(stockHosts, '{}\n', { mode: 0o600 });
   await symlink(stockHosts, join(ghRoot, 'hosts.yml'));
   const paths = await evidence('redirected-status');
-  await assert.rejects(createCopilotRuntime().accountStatus({ ...paths, profile, workspace }), /Unsafe Copilot GitHub CLI configuration/);
+  await assert.rejects(fixtureCopilotRuntime(root).accountStatus({ ...paths, profile, workspace }), /Unsafe Copilot GitHub CLI configuration/);
   await assert.rejects(paths.log(), { code: 'ENOENT' });
 });
 
@@ -89,7 +90,7 @@ test('Copilot catalog keeps advertised explicit and Auto choices separate', () =
 test('pinned SDK refresh and bound listing/import issue only metadata RPCs on each owned root', async t => {
   const { workspace, profileFor, evidence, root } = await setup(t);
   const left = await profileFor('Left'), right = await profileFor('Right');
-  const runtime = createCopilotRuntime();
+  const runtime = fixtureCopilotRuntime(root);
   const refresh = await evidence('refresh');
   const catalog = await runtime.discover({ ...refresh, profile: left, workspace });
   assert.equal(catalog.status, 'ready');
@@ -108,37 +109,37 @@ test('pinned SDK refresh and bound listing/import issue only metadata RPCs on ea
   assert.equal(a.title, 'Left');
   assert.equal(b.title, 'Right');
   assert.throws(() => assertCopilotSessionSelection(a.selection, right), /binding does not match/);
-  const aRun = await importCopilotTranscript(a, { profile: left, directory: join(root, 'read-left') });
-  const bRun = await importCopilotTranscript(b, { profile: right, directory: join(root, 'read-right') });
+  const aRun = await importCopilotTranscript(a, { readJournal: runtime.readJournal, profile: left, directory: join(root, 'read-left') });
+  const bRun = await importCopilotTranscript(b, { readJournal: runtime.readJournal, profile: right, directory: join(root, 'read-right') });
   assert.equal(aRun.sessionReplay.sessions[0].events.at(-1).body, 'Left');
   assert.equal(bRun.sessionReplay.sessions[0].events.at(-1).body, 'Right');
   assert.equal(aRun.source.readContext.profileId, left.profileId);
   assert.equal(Object.hasOwn(aRun, 'environmentBinding'), false);
-  await assert.rejects(importCopilotTranscript(a, { profile: right, directory: join(root, 'refused-read') }));
+  await assert.rejects(importCopilotTranscript(a, { readJournal: runtime.readJournal, profile: right, directory: join(root, 'refused-read') }));
   await writeFile(join(left.home, 'fixture.json'), JSON.stringify({ label: 'Left', login: 'another-fixture-login' }), { mode: 0o600 });
-  await assert.rejects(importCopilotTranscript(a, { profile: left, directory: join(root, 'changed-account-read') }));
+  await assert.rejects(importCopilotTranscript(a, { readJournal: runtime.readJournal, profile: left, directory: join(root, 'changed-account-read') }));
 });
 
 test('ambient override and unverified managed route refuse effects', async t => {
-  const { workspace, profileFor, evidence } = await setup(t);
+  const { root, workspace, profileFor, evidence } = await setup(t);
   const profile = await profileFor('Bound');
   for (const key of ['GH_TOKEN', 'COPILOT_PROVIDER_NEW', 'COPILOT_HOME', 'GH_CONFIG_DIR', 'COPILOT_CACHE_HOME'])
     assert.throws(() => assertCopilotEnvironment({ ...profile.env, [key]: '' }), /ambient Copilot/);
   const paths = await evidence('invalid');
-  await assert.rejects(createCopilotRuntime().discover({ ...paths, profile: { ...profile, accountQualification: null }, workspace }), /verified account scope/);
+  await assert.rejects(fixtureCopilotRuntime(root).discover({ ...paths, profile: { ...profile, accountQualification: null }, workspace }), /verified account scope/);
   await assert.rejects(paths.log(), { code: 'ENOENT' });
 });
 
 async function runCapture(t, settings = {}, overrides = {}) {
-  const { workspace, profileFor, evidence } = await setup(t);
+  const { root, workspace, profileFor, evidence } = await setup(t);
   const profile = await profileFor('Bound', settings);
   const paths = await evidence('capture');
   const controller = new AbortController();
   const requests = [], turns = [], checkpoints = [], taskEnds = [];
   let resolveQueued;
   const queued = new Promise(resolve => { resolveQueued = resolve; });
-  const runtime = createClientRuntime({ runtimes: { copilot: createCopilotRuntime(settings.escapedDescendant
-    ? { acquireAccount: async () => ({ run: action => action(), release: async () => {} }) } : {}) } });
+  const runtime = createClientRuntime({ runtimes: { copilot: settings.escapedDescendant
+    ? createCopilotRuntime({ acquireAccount: async () => ({ run: action => action(), release: async () => {} }) }) : fixtureCopilotRuntime(root) } });
   const result = runtime.capture({ jobId: 'fixture-job', executionMode: 'profile', profile, workspace,
     execution: { model: 'auto', permissionMode: 'manual' }, task: 'Exact fixture task.',
     processOptions: { ...paths, env: profile.env, timeoutMs: 4000, signal: controller.signal },
@@ -208,6 +209,66 @@ test('qualified capture queues path and command approvals and distinguishes shel
   assert.ok(wire.every(row => row.params?.trustWorkingDirectory === undefined));
 });
 
+test('Copilot keeps per-request usage and only associates usage from linked subagents', async t => {
+  const { result, paths } = await runCapture(t, { accountingEvidence: true });
+  const { run, response, process } = await result;
+  assert.equal(response.status, 'complete');
+  assert.equal(process.shutdown.groupTerminated, true);
+  const root = run.nativeReference.sessionId;
+  const { observations, childAgents, unattributedChildUsage, unattributedRootUsage, startupUsageOmitted } = run.usage;
+  assert.deepEqual(observations.map(row => [row.nativeEventId, row.inputTokens, row.agentId, row.turnId, row.attribution, row.phase]), [
+    ['startup-usage', 15, root, null, 'root', 'startup'],
+    ['root-usage-one', 100, root, 'fixture-turn', 'root', 'task'],
+    ['child-usage', 80, 'fixture-child', null, 'child', 'task'],
+    ['root-usage-two', 150, root, 'fixture-turn', 'root', 'task'],
+  ]);
+  assert.deepEqual(childAgents, [{ parentAgentId: root, agentId: 'fixture-child', toolCallId: 'fixture-task',
+    rootTurnId: 'fixture-turn', nativeEventId: 'child-start' }]);
+  assert.deepEqual(observations.map(row => row.accounting.sourceSessionId), [root, root, root, root]);
+  assert.deepEqual(observations.map(row => row.accounting.sequence), [1, 2, 3, 5]);
+  assert.deepEqual(observations.map(row => row.accounting.usageId), [
+    'startup-usage-usage', 'root-usage-one-usage', 'child-usage-usage', 'root-usage-two-usage',
+  ]);
+  assert.ok(observations.every(row => row.scope === 'request' && row.observedAt !== null));
+  assert.ok(observations.every(row => row.cacheReadTokens === 5 && row.cacheWriteTokens === 2
+    && row.reasoningTokens === 3 && row.durationMs === 12.5));
+  assert.equal(observations[2].interactionType, 'conversation-subagent');
+  assert.equal(observations[2].model, 'fixture-child-model');
+  assert.equal(run.source.model, 'fixture-routed-model');
+  assert.equal(run.usage.total, null);
+  assert.equal(run.coverage.usage, 'partial');
+  assert.equal(unattributedChildUsage, 1);
+  assert.equal(unattributedRootUsage, 0);
+  assert.equal(startupUsageOmitted, 0);
+  assert.equal((await paths.log()).filter(row => row.method === 'session.send').length, 1);
+});
+
+test('Copilot usage ignores replayed and unowned child observations and leaves unknown counters empty', () => {
+  const sessionId = 'owned-session', turnId = 'root-turn', decoder = createCopilotDecoder({ sessionId, cwd: '/fixture' });
+  const consume = (id, type, data, fields = {}) => decoder.consume({ id, type, sessionId, data, ...fields });
+  consume('root-start', 'assistant.turn_start', { turnId });
+  consume('task-start', 'tool.execution_start', { turnId, toolCallId: 'delegation', toolName: 'task' });
+  consume('child-start', 'subagent.started', { toolCallId: 'delegation' }, { agentId: 'child' });
+  consume('child-replay', 'assistant.usage', { inputTokens: 1000 }, { agentId: 'child', checkpoint: true });
+  consume('child-foreign', 'assistant.usage', { inputTokens: 1000 }, { agentId: 'child', sessionId: 'foreign-session' });
+  consume('child-unidentified', 'assistant.usage', { inputTokens: 1000, interactionType: 'conversation-subagent' });
+  consume('child-conflict', 'assistant.usage', { inputTokens: 1000, agentId: 'different-child' }, { agentId: 'child' });
+  consume('child-linked', 'assistant.usage', { inputTokens: 80, cacheReadTokens: -1, parentToolCallId: 'delegation',
+    copilotUsage: { private: 'unused billing data' }, providerCallId: 'unused provider tracing identifier' });
+  consume('root-end', 'assistant.turn_end', { turnId });
+  consume('root-unassigned', 'assistant.usage', { inputTokens: 12 });
+  consume('root-final', 'assistant.usage', { turnId, inputTokens: 100 });
+  const { usage, unattributedChildUsage } = decoder.snapshot();
+  assert.deepEqual(usage.map(row => [row.nativeEventId, row.inputTokens, row.agentId, row.turnId]), [
+    ['child-linked', 80, 'child', null], ['root-unassigned', 12, sessionId, null], ['root-final', 100, sessionId, turnId],
+  ]);
+  assert.equal(usage[0].cacheReadTokens, null);
+  assert.equal(usage[0].cacheWriteTokens, null);
+  assert.equal(usage[0].reasoningTokens, null);
+  assert.equal(JSON.stringify(usage).includes('unused'), false);
+  assert.equal(unattributedChildUsage, 3);
+});
+
 test('cancel aborts the owned session before teardown and ignores stale decisions', async t => {
   const { controller, requests, queued, result, paths } = await runCapture(t);
   await queued;
@@ -272,6 +333,7 @@ test('autonomous Copilot uses native assisted review and settles unmatched reque
   });
   const capture = await result;
   assert.equal(capture.response.status, 'complete');
+  assert.ok(capture.run.warnings.includes('autonomous-input-required'));
   assert.equal(capture.run.settingsEvidence.confirmed.permissionMode, 'assisted');
   const wire = await paths.log();
   assert.deepEqual(wire.find(row => row.method === 'session.create').params.sandboxConfig,
@@ -313,7 +375,7 @@ test('ordinary review uses the client registry and retains the exact Copilot fin
       resolveProfile: async () => profile, recheckProfile: async () => profile,
       reserve: async () => {}, release: async () => {},
       lockOptions: { lockPath: join(root, 'desktop.lock'), isAlive: () => false },
-      clientRuntimes: { copilot: createCopilotRuntime() },
+      clientRuntimes: { copilot: fixtureCopilotRuntime(root) },
     } });
   t.after(() => service.close());
   const preview = await service.previewReviewTask({ ref: 's.fixture', profile: 'Review', prompt: 'Review the evidence.' });
@@ -350,7 +412,7 @@ test('an observed out-of-group descendant keeps shutdown uncertain after the CLI
 });
 
 test('final capture retains false shutdown facts without inventing missing worker fields', async t => {
-  const { workspace, profileFor, evidence } = await setup(t);
+  const { root, workspace, profileFor, evidence } = await setup(t);
   const profile = await profileFor('Missing shutdown facts');
   const shutdown = { groupTerminated: false, sdkStopJoined: false, childClosed: false };
   const runtime = createCopilotRuntime({ acquireAccount: async () => ({ run: action => action(), release: async () => {} }),
@@ -369,7 +431,7 @@ test('final capture retains false shutdown facts without inventing missing worke
 });
 
 test('a worker constructor failure releases its shared account reader before any native process exists', async t => {
-  const { workspace, profileFor, evidence } = await setup(t);
+  const { root, workspace, profileFor, evidence } = await setup(t);
   const profile = await profileFor('No worker');
   let released = 0;
   const runtime = createCopilotRuntime({ acquireAccount: async () => ({ run: action => action(), release: async () => { released++; } }),
@@ -379,10 +441,10 @@ test('a worker constructor failure releases its shared account reader before any
 });
 
 test('a different current auth route stops before Copilot discovery or submission', async t => {
-  const { profileFor, workspace, evidence } = await setup(t);
+  const { root, profileFor, workspace, evidence } = await setup(t);
   const profile = await profileFor('Changed', { authType: 'gh-cli' });
   const paths = await evidence('changed-discovery');
-  await assert.rejects(createCopilotRuntime().discover({ ...paths, profile, workspace }), /account scope is unverified/);
+  await assert.rejects(fixtureCopilotRuntime(root).discover({ ...paths, profile, workspace }), /account scope is unverified/);
   assert.deepEqual((await paths.log()).map(row => row.method), ['connect', 'status.get', 'auth.getStatus', 'runtime.shutdown']);
 });
 
@@ -402,10 +464,11 @@ test('a separately qualified native user route is carried through bound list and
   const { profileFor, workspace, evidence, root } = await setup(t);
   const profile = await profileFor('UserRoute', { authType: 'user' });
   const paths = await evidence('user-list');
-  const [row] = await createCopilotRuntime().listSessions({ ...paths, profile, workspace });
+  const runtime = fixtureCopilotRuntime(root);
+  const [row] = await runtime.listSessions({ ...paths, profile, workspace });
   assert.equal(row.selection.authType, 'user');
   assert.equal(row.selection.accountScope, 'per-root');
-  const imported = await importCopilotTranscript(row, { profile, directory: join(root, 'user-import') });
+  const imported = await importCopilotTranscript(row, { readJournal: runtime.readJournal, profile, directory: join(root, 'user-import') });
   assert.equal(imported.source.readContext.authType, 'user');
   assert.equal(imported.source.readContext.accountScope, 'per-root');
   assert.equal(JSON.stringify(imported).includes(row.selection.accountToken), false);

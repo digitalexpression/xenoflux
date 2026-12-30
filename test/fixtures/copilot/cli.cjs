@@ -30,6 +30,13 @@ const event = value => {
   }
   write({ method: 'session.event', params: { sessionId: activeId, event: { ...value, data } } });
 };
+const usage = (id, inputTokens, sequence, options = {}) => {
+  const { agentId, sourceSessionId = activeId } = options;
+  return { id, type: 'assistant.usage', ephemeral: true, ...(agentId ? { agentId } : {}),
+    data: { inputTokens, outputTokens: 10, cacheReadTokens: 5, cacheWriteTokens: 2, reasoningTokens: 3, duration: 12.5,
+      interactionType: agentId ? 'conversation-subagent' : 'conversation-agent',
+      accounting: { sourceSessionId, sequence, usageId: `${id}-usage` }, model: agentId ? 'fixture-child-model' : 'fixture-routed-model' } };
+};
 const metadata = id => ({ sessionId: id, startTime: '2026-01-01T00:00:00.000Z', modifiedTime: '2026-01-01T00:00:01.000Z',
   summary: config.label, context: { cwd: config.wrongCwd ? '/' : workspace }, isRemote: false });
 
@@ -74,6 +81,10 @@ function handle({ method, id, params }) {
         } };
         if (config.childSessionStart) startEvent.agentId = 'fixture-child';
         event(startEvent);
+        if (config.accountingEvidence) {
+          event(usage('startup-usage', 15, 1));
+          event(usage('foreign-startup-usage', 1000, 1, { sourceSessionId: sessionId }));
+        }
         if (config.duplicateSessionStart) event({ ...startEvent, id: 'fixture-duplicate-start' });
       };
       if (config.startBeforeResponse) start();
@@ -95,6 +106,20 @@ function handle({ method, id, params }) {
       if (config.escapedDescendant) spawnEscapedDescendant();
       if (config.rateLimited) {
         event({ id: 'fixture-rate-limit', type: 'session.error', data: { errorType: 'rate_limit' } });
+        break;
+      }
+      if (config.accountingEvidence) {
+        event({ id: 'turn-start', type: 'assistant.turn_start', data: { turnId: 'fixture-turn' } });
+        event(usage('root-usage-one', 100, 2));
+        event({ id: 'task-start', type: 'tool.execution_start', data: { turnId: 'fixture-turn', toolCallId: 'fixture-task', toolName: 'task' } });
+        event({ id: 'child-start', type: 'subagent.started', agentId: 'fixture-child', data: { toolCallId: 'fixture-task' } });
+        event(usage('child-usage', 80, 3, { agentId: 'fixture-child' }));
+        event(usage('unknown-child-usage', 1000, 4, { agentId: 'other-child' }));
+        event({ id: 'task-end', type: 'tool.execution_complete', data: { turnId: 'fixture-turn', toolCallId: 'fixture-task', success: true } });
+        event(usage('root-usage-two', 150, 5));
+        event({ id: 'final', type: 'assistant.message', data: { turnId: 'fixture-turn', content: 'Synthetic final answer.', phase: 'final_answer' } });
+        event({ id: 'turn-end', type: 'assistant.turn_end', data: { turnId: 'fixture-turn' } });
+        event({ id: 'idle', type: 'session.idle', data: {} });
         break;
       }
       if (config.noTools) {

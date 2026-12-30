@@ -10,7 +10,9 @@ const arg = name => argv.find(value => value.startsWith(name + '='))?.slice(name
 const session_id = arg('--session-id');
 const model = arg('--model') ?? 'sonnet';
 const emit = message => process.stdout.write(JSON.stringify(message) + '\n');
-const frame = message => emit({ session_id, uuid: randomUUID(), ...message });
+let promptId, mode, tools = [], decisions = new Set(), checkedPermissionMode;
+const frame = message => emit({ session_id, uuid: randomUUID(),
+  ...(mode === 'closure-stamped' ? { written_at: '2026-12-30T10:37:25.522Z' } : {}), ...message });
 const account = existsSync(join(process.env.HOME, 'fixture-signed-out')) ? {} :
   { apiProvider: 'firstParty', subscriptionType: 'Claude Pro', tokenSource: 'claude.ai', email: 'private-fixture@example.test' };
 const models = [{ value: 'sonnet', resolvedModel: 'claude-fixture-sonnet', displayName: 'Sonnet', supportsEffort: true, supportedEffortLevels: ['low'] },
@@ -45,14 +47,22 @@ for (const [marker, value] of [
   ['fixture-startup-task', { subtype: 'task_started', task_id: 'unexpected-task' }],
   ['fixture-malformed-hook', { subtype: 'hook_started' }],
 ]) if (existsSync(join(process.env.HOME, marker))) frame({ type: 'system', ...value });
-let promptId, mode, tools = [], decisions = new Set(), checkedPermissionMode;
 const comparisonPermission = () => ['fixture-comparison-approval', 'fixture-reject-approval-mode']
   .some(marker => existsSync(join(process.env.HOME, marker)));
+const captureEvidence = () => mode?.startsWith('capture-evidence');
 const result = (error = false) => frame({ ...retained[error ? 'interrupt' : 'companion'].at(-1),
-  user_message_uuid: promptId, duration_ms: 100,
+  user_message_uuid: mode === 'capture-evidence-no-echo' ? undefined : promptId, duration_ms: 100,
   ...(mode === 'closing-response' ? { result: 'Claude fixture final response.' } : {}),
   ...(mode === 'late-turn' ? { turn_id: 'opaque-turn-fixture' } : {}),
-  ...(mode?.includes('usage') ? { usage: { input_tokens: 11, output_tokens: 3 } } : {}) });
+  ...(mode?.includes('usage') ? { usage: { input_tokens: 11, output_tokens: 3 } } : {}),
+  ...(captureEvidence() ? {
+    usage: { input_tokens: 100, cache_read_input_tokens: 20, cache_creation_input_tokens: 10, output_tokens: 30 },
+    modelUsage: {
+      'claude-fixture-sonnet': { inputTokens: 100, cacheReadInputTokens: 20, cacheCreationInputTokens: 10, outputTokens: 30, thinkingTokens: 7 },
+      'claude-fixture-haiku': { inputTokens: 80, cacheReadInputTokens: 10, cacheCreationInputTokens: 0, outputTokens: 12, costUSD: 50 },
+    },
+    num_turns: 2, duration_api_ms: 42, permission_denials: [{ tool_name: 'Bash', tool_input: 'private-denial-metadata' }],
+  } : {}) });
 const toolResult = (tool, error, content) => frame({ type: 'user', parent_tool_use_id: null,
   message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: tool.id, is_error: error, content }] } });
 const finishClosure = () => {
@@ -67,6 +77,7 @@ const finishClosure = () => {
   if (mode === 'closure-no-receipt-no-echo') return;
   const receipt = { type: 'command_lifecycle', command_uuid: mode === 'closure-wrong-command' ? randomUUID() : promptId,
     state: mode === 'closure-wrong-state' ? 'cancelled' : 'completed',
+    ...(mode === 'closure-bad-time' ? { written_at: 'invalid' } : {}),
     ...(mode === 'closure-wrong-session' ? { session_id: randomUUID() } : {}),
     ...(mode === 'closure-extra' ? { payload: {} } : {}), ...(mode === 'closure-bad-uuid' ? { uuid: 'not-a-uuid' } : {}),
     ...(mode === 'closure-missing-uuid' ? { uuid: undefined } : {}) };
@@ -138,7 +149,19 @@ for await (const line of io) {
       frame({ type: 'system', subtype: 'session_state_changed', state: 'running', sdk_host_only: true });
       for (const state of ['queued', 'started']) frame({ type: 'command_lifecycle', command_uuid: promptId, state });
     }
-    frame({ ...retained.companion[0], cwd: process.cwd(), apiKeySource: 'none', model, permissionMode: arg('--permission-mode') ?? 'default' });
+    frame({ ...retained.companion[0], cwd: process.cwd(), apiKeySource: 'none', model, permissionMode: arg('--permission-mode') ?? 'default',
+      ...(captureEvidence() ? {
+        tools: ['Bash', 'mcp__fixture__read'], skills: ['check'], agents: ['finder'],
+        mcp_servers: [{ name: 'fixture', status: 'connected', source: 'project', url: 'private-mcp-metadata' }],
+        plugins: [{ name: 'fixture@local', version: '1.2.3', path: '/private-fixture/plugin' }],
+        plugin_errors: [{ plugin: 'other@local', type: 'load-failed', message: 'private-error-metadata' }],
+      } : {}) });
+    if (captureEvidence()) {
+      if (mode === 'capture-evidence-reset') frame({ type: 'conversation_reset', trigger: 'clear', new_conversation_id: randomUUID() });
+      frame({ type: 'system', subtype: 'compact_boundary', timestamp: '2026-11-21T11:00:02.000Z', compact_metadata: {
+        trigger: 'auto', pre_tokens: 450, post_tokens: 200, duration_ms: 12, preserved_segment: 'private-context-metadata',
+      } });
+    }
     if (mode.startsWith('native-replay')) {
       const cwd = process.cwd(), nativeHome = process.env.CLAUDE_CONFIG_DIR ?? join(process.env.HOME, '.claude');
       const project = join(nativeHome, 'projects', cwd.replace(/[^a-zA-Z0-9-]/g, '-'));

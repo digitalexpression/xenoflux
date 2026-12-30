@@ -4,6 +4,7 @@ import { mkdtemp, rm, readFile, writeFile, mkdir, chmod, stat, realpath, symlink
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runAuditCapture } from '../src/audit-capture.js';
+import { createClientRuntime } from '../src/client-runtime.js';
 import { parseLiteralSkillRead } from '../src/audit-skill-read.js';
 import { exportAuditReport, readAuditReport } from '../src/audit-store.js';
 import { evaluateCaptureRequirements } from '../src/audit-evidence.js';
@@ -248,6 +249,71 @@ test('speaks native app-server protocol and records safe skill inventory, linked
     assert.equal(report.includes(forbidden), false, forbidden);
   assert.equal((await readFile(join(f.dir, 'stdout.jsonl'), 'utf8')).includes('private task marker'), false);
   assert.equal(report.includes('"total":null'), true);
+});
+
+test('frozen Codex model evidence retains reroutes for owned turns and excludes unrelated notifications', async t => {
+  const reroute = (threadId, turnId, fromModel, toModel) => ({ method: 'model/rerouted', params: {
+    threadId, turnId, fromModel, toModel, unrelatedPayload: 'PRIVATE_REROUTE_DETAIL',
+  } });
+  const f = await fixture(t, { nativeEvents: [
+    reroute('root-thread', 'root-turn', 'starting-model', 'intermediate-model'),
+    reroute('child-thread', 'child-turn', 'child-before', 'child-after'),
+    reroute('root-thread', 'root-turn', 'intermediate-model', 'final-model'),
+    reroute('root-thread', 'different-turn', 'other-model', 'wrong-turn-model'),
+    reroute('foreign-thread', 'root-turn', 'other-model', 'foreign-model'),
+  ] });
+  const { run } = await createClientRuntime().capture(f.options);
+  const output = join(f.dir, 'reroute.audit.json');
+  await exportAuditReport(run, { output });
+  const frozen = await readAuditReport(output);
+  const observed = frozen.settingsEvidence.observed;
+  assert.equal(observed.threadId, 'root-thread');
+  assert.equal(observed.turnId, 'root-turn');
+  assert.equal(observed.modelStatus, 'observed');
+  assert.equal(observed.modelSource, 'model/rerouted');
+  assert.equal(observed.model, 'final-model');
+  assert.equal(observed.modelSourceLine, observed.reroutes.at(-1).sourceLine);
+  assert.ok(observed.modelSourceLine > 0);
+  assert.deepEqual(observed.reroutes.map(row => [row.threadId, row.turnId, row.fromModel, row.toModel]), [
+    ['root-thread', 'root-turn', 'starting-model', 'intermediate-model'],
+    ['child-thread', 'child-turn', 'child-before', 'child-after'],
+    ['root-thread', 'root-turn', 'intermediate-model', 'final-model'],
+  ]);
+  assert.deepEqual(frozen.events.filter(row => row.kind === 'model/rerouted').map(row => row.toModel),
+    ['intermediate-model', 'child-after', 'final-model']);
+  const nativeLines = frozen.events.map(row => row.sourceLine).filter(Number.isSafeInteger);
+  assert.deepEqual(nativeLines, nativeLines.toSorted((a, b) => a - b));
+  assert.doesNotMatch(JSON.stringify(frozen), /PRIVATE_REROUTE_DETAIL|wrong-turn-model|foreign-model/);
+  assert.equal(frozen.usage['root-thread'].total.inputTokens, 5);
+  assert.equal(frozen.usage['child-thread'].total.inputTokens, 1);
+});
+
+test('Codex final model needs explicit turn evidence and stays unknown when scope or model conflicts', async t => {
+  const terminal = model => ({ method: 'turn/completed', params: {
+    threadId: 'root-thread', turn: { id: 'root-turn', status: 'completed', model },
+  } });
+  const reroute = (turnId, fromModel, toModel) => ({ method: 'model/rerouted', params: {
+    threadId: 'root-thread', turnId, fromModel, toModel,
+  } });
+  for (const [label, nativeEvents, model, modelStatus] of [
+    ['owned terminal model', [terminal('terminal-model')], 'terminal-model', 'observed'],
+    ['start or other turn only', [{ method: 'turn/started', params: {
+      threadId: 'root-thread', turn: { id: 'root-turn', status: 'inProgress', model: 'base-model' },
+    } }, reroute('other-turn', 'base-model', 'another-model')], null, 'unavailable'],
+    ['unscoped reroute', [reroute(undefined, 'base-model', 'rerouted-model')], null, 'ambiguous'],
+    ['malformed reroute', [reroute('root-turn', 'base-model', 'sk-fixtureCredential99')], null, 'ambiguous'],
+    ['contradictory terminal and reroute', [reroute('root-turn', 'base-model', 'rerouted-model'), terminal('terminal-model')], null, 'ambiguous'],
+    ['disconnected reroutes', [reroute('root-turn', 'base-model', 'next-model'), reroute('root-turn', 'unknown-model', 'final-model')], null, 'ambiguous'],
+  ]) await t.test(label, async t => {
+    const f = await fixture(t, { nativeEvents });
+    const { capture } = await runAuditCapture(f.options);
+    const observed = capture.settingsEvidence.observed;
+    assert.equal(observed.model, model);
+    assert.equal(observed.modelStatus, modelStatus);
+    assert.equal(observed.modelSource, model ? 'turn/completed' : null);
+    assert.equal(observed.reroutes.some(row => row.turnId !== 'root-turn'), false);
+    assert.doesNotMatch(JSON.stringify(observed), /fixtureCredential99/);
+  });
 });
 
 test('captures each owned native actor instruction list with its own wire provenance', async t => {
@@ -812,9 +878,15 @@ test('classifies known streaming and state notifications without exposing payloa
       item: { id: 'unexpected-item', type: 'commandExecution', name: 'PRIVATE_EXTRA_ITEM' },
       metadata: { secret: 'PRIVATE_MODERATION' }, readState: { secret: 'PRIVATE_READ_STATE' } },
   })));
+  nativeEvents.push({ method: 'warning', params: { threadId: 'root-thread', message: 'PRIVATE_NATIVE_WARNING' } });
   const f = await fixture(t, { nativeEvents });
   const { run } = await runAuditCapture(f.options);
   assert.equal(run.warnings.includes('unknown-native-event'), false);
+  assert.ok(run.warnings.includes('native-warning'));
+  const warning = run.events.find(event => event.kind === 'warning');
+  assert.equal(warning.agentId, 'root-thread');
+  assert.equal(warning.turnId, undefined);
+  assert.doesNotMatch(JSON.stringify(run), /PRIVATE_NATIVE_WARNING/);
   for (const agent of ['root-thread', 'child-thread']) for (const method of methods) {
     const events = run.events.filter(event => event.kind === method && event.agentId === agent);
     assert.equal(events.length, 1, `${agent} ${method}`);

@@ -156,9 +156,12 @@ export async function runAuditProcess(options = {}) {
     }
     if (accepted.length < chunk.length) { truncated = true; child.stdout.pause(); child.stderr.pause(); trigger('output-limit'); }
   };
+  // Node can close a pipe before its last asynchronous write and JSONL
+  // callback have settled. Keep ordering within each pipe through that drain.
+  const pending = { stdout: Promise.resolve(), stderr: Promise.resolve() };
   const attach = (stream, readable) => readable.on('data', chunk => {
     readable.pause();
-    processChunk(stream, chunk).then(() => {
+    pending[stream] = pending[stream].then(() => processChunk(stream, chunk)).then(() => {
       if (status !== 'output-limit' && !firstError) readable.resume();
     }).catch(e => { fail(e); trigger('failed'); });
   });
@@ -220,6 +223,7 @@ export async function runAuditProcess(options = {}) {
     let shutdown = { groupTerminated: true, escapedDescendantsUnverified: true };
     if (child.pid) shutdown = await stopGroup(child.pid);
     if (!shutdown.groupTerminated) status = 'shutdown-failed';
+    if (status === null) await Promise.race([Promise.all(Object.values(pending)), forced]);
     if (status === null) status = firstError ? 'failed' : 'exited';
     for (const stream of ['stdout', 'stderr']) {
       try { await emitLines(stream, Buffer.alloc(0), true); }

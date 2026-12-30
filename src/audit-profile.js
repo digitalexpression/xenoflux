@@ -29,6 +29,9 @@ const VERSION = value => typeof value === 'string' && value.trim().length > 0 &&
   && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value);
 const MAX_CONFIG_BYTES = 1024 * 1024;
 const MAX_SETTINGS_FILES = 2048;
+// Claude keeps active and staged copies of synced skills under the same root.
+// Count both, including supporting files, without relaxing per-directory limits.
+const MAX_CLAUDE_SETTINGS_FILES = 8192;
 const MAX_SETTINGS_DEPTH = 12;
 const settingsBySnapshot = new WeakMap();
 
@@ -777,6 +780,7 @@ async function marketplaceFingerprint(path) {
 
 async function collectSettingMetadata(roots, profile) {
   const records = new Map();
+  const fileLimit = profile.client === CLAUDE_CLIENT ? MAX_CLAUDE_SETTINGS_FILES : MAX_SETTINGS_FILES;
   let files = 0;
   const authorizedRoots = [...new Set([...roots.map(item => item.root), profile.nativeRoot].filter(Boolean))];
   for (const root of authorizedRoots) await canonicalDirectory(root, 'Authorized settings root');
@@ -819,7 +823,7 @@ async function collectSettingMetadata(roots, profile) {
           { observational: true, skillSource, packageBoundary: nextPackageBoundary });
       } else {
         files += 1;
-        if (files > MAX_SETTINGS_FILES) fail('Settings source exceeds the file limit', 'settings-inspection-limit');
+        if (files > fileLimit) fail('Settings source exceeds the file limit', 'settings-inspection-limit');
       }
       return;
     }
@@ -829,7 +833,7 @@ async function collectSettingMetadata(roots, profile) {
       if ((!observational && (info.nlink !== 1 || info.uid !== process.getuid())) || (info.mode & 0o022))
         throw new Error('Settings source file is unsafe');
       files += 1;
-      if (files > MAX_SETTINGS_FILES) fail('Settings source exceeds the file limit', 'settings-inspection-limit');
+      if (files > fileLimit) fail('Settings source exceeds the file limit', 'settings-inspection-limit');
       records.set(logical, profile.client === CLAUDE_CLIENT && logical === '$CLAUDE_CONFIG/plugins/known_marketplaces.json'
         ? await marketplaceFingerprint(absolute)
         : JSON.stringify([info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs, info.mode & 0o777]));
@@ -852,7 +856,7 @@ async function collectSettingMetadata(roots, profile) {
         continue; // Native sync reuse stamp, not a selected skill input.
       }
       if (syncContainer && name === 'manifest.json') {
-        if (++files > MAX_SETTINGS_FILES) fail('Settings source exceeds the file limit', 'settings-inspection-limit');
+        if (++files > fileLimit) fail('Settings source exceeds the file limit', 'settings-inspection-limit');
         records.set(`${logical}/${name}`, await syncManifestFingerprint(join(absolute, name)));
         continue;
       }

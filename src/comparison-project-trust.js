@@ -83,7 +83,10 @@ function codexTrust(text, repository) {
 }
 
 function jsonTrust(text, repository, client) {
-  const config = text ? JSON.parse(text) : {};
+  // Copilot prefixes its managed config with // guidance. Keep that header
+  // verbatim on a trust write and still require a valid JSON object below it.
+  const header = client === 'copilot' ? text.match(/^(?:[ \t]*\/\/[^\r\n]*\r?\n)+/)?.[0] ?? '' : '';
+  const config = text ? JSON.parse(text.slice(header.length)) : {};
   if (!object(config)) throw unsafe();
   if (client === 'claude-code') {
     const status = projectStatus(config.projects, repository, 'hasTrustDialogAccepted', true, false);
@@ -94,7 +97,7 @@ function jsonTrust(text, repository, client) {
   const folders = config.trustedFolders === undefined ? [] : config.trustedFolders;
   if (!Array.isArray(folders) || folders.some(path => typeof path !== 'string')) throw unsafe();
   return folders.includes(repository) ? { status: 'trusted' }
-    : { status: 'needs-trust', updated: { ...config, trustedFolders: [...folders, repository] } };
+    : { status: 'needs-trust', updated: header + JSON.stringify({ ...config, trustedFolders: [...folders, repository] }, null, 2) + '\n' };
 }
 
 async function inspect(profile, repository) {
@@ -114,7 +117,7 @@ async function inspect(profile, repository) {
     throw unsafe();
   }
   const fingerprint = digest(JSON.stringify([client, path, repository, project, configHome, config.stamp, digest(config.text)]));
-  const text = updated === undefined || client === 'codex' ? updated : JSON.stringify(updated, null, 2) + '\n';
+  const text = updated === undefined || client !== 'claude-code' ? updated : JSON.stringify(updated, null, 2) + '\n';
   if (text !== undefined && Buffer.byteLength(text) > limit) throw unsafe();
   return { plan: { status, fingerprint }, path, project, configHome, config, text };
 }

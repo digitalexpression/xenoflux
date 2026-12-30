@@ -3,17 +3,19 @@ import { resolve, relative, sep, isAbsolute } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { redactValue } from './redact.js';
 const MAX_LINKED_AGENTS = 64;
-const METADATA_NATIVE_EVENTS = new Set(['thread/readState/changed', 'turn/moderationMetadata', 'turn/diff/updated',
+const METADATA_NATIVE_EVENTS = new Set(['warning', 'thread/readState/changed', 'turn/moderationMetadata', 'turn/diff/updated',
   'item/agentMessage/delta', 'item/commandExecution/outputDelta']);
 const CAPTURE_NATIVE_EVENTS = new Set(['thread/started', 'thread/status/changed', 'turn/started', 'turn/completed',
   'item/started', 'item/completed', ...METADATA_NATIVE_EVENTS,
-  'thread/tokenUsage/updated', 'mcpServer/startupStatus/updated', 'hook/started', 'hook/completed', 'error']);
+  'thread/tokenUsage/updated', 'model/rerouted', 'mcpServer/startupStatus/updated', 'hook/started', 'hook/completed', 'error']);
 const SAFE_ID = /^[A-Za-z0-9._:-]{1,160}$/;
 const safeText = (v, max = 160) => typeof v === 'string' && v.length <= max
   ? String(redactValue(v)).replace(/[\x00-\x1f\x7f-\x9f]/g, ' ').slice(0, max) : undefined;
 const idHash = v => createHash('sha256').update(String(v)).digest('hex').slice(0, 24);
 const count = v => Number.isSafeInteger(v) && v >= 0 ? v : null;
 const validId = v => typeof v === 'string' && SAFE_ID.test(v);
+const modelId = v => typeof v === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,99}$/.test(v)
+  && redactValue(v) === v ? v : null;
 const timestampFromNativeSeconds = value => Number.isSafeInteger(value) && Math.abs(value) <= 8640000000000
   ? new Date(value * 1000).toISOString() : null;
 function nativePath(value, cwd = null) {
@@ -77,6 +79,9 @@ function eventProjection(method, p, index) {
   const out = { kind: method, recordedAt: at, sourceLine: index };
   if (threadId) out.threadId = threadId;
   if (turnId) out.turnId = turnId;
+  if (method === 'model/rerouted') {
+    return { ...out, fromModel: modelId(p?.fromModel), toModel: modelId(p?.toModel) };
+  }
   // Streaming text, command output, diffs and moderation/read-state payloads
   // stay private. Their known notification kind and item identity are enough
   // to explain activity without duplicating terminal items or token counters.
@@ -144,4 +149,4 @@ function linkedAgentCandidates(item) {
 }
 
 
-export { CAPTURE_NATIVE_EVENTS, safeText, idHash, count, validId, timestampFromNativeSeconds, nativePath, emptyUsage, safeUsage, skillProjection, eventProjection, linkedAgentCandidates };
+export { CAPTURE_NATIVE_EVENTS, safeText, idHash, count, validId, modelId, timestampFromNativeSeconds, nativePath, emptyUsage, safeUsage, skillProjection, eventProjection, linkedAgentCandidates };

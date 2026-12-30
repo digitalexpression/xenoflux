@@ -117,7 +117,7 @@ const FAILED_TERMINAL_TURNS = new Set(['failed', 'error', 'errored', 'cancelled'
 function nativeCompletion(run) {
   const statuses = [run?.outcome?.nativeTurnStatus, run?.outcome?.task?.nativeTurnStatus, run?.task?.nativeTurnStatus];
   const threadId = run?.source?.threadId;
-  if (typeof threadId === 'string' && threadId) {
+  if (typeof threadId === 'string' && threadId && run.source.kind !== 'copilot-sdk-stdio') {
     for (const turn of list(run?.turns)) if (turn?.agentId === threadId && typeof turn.status === 'string') statuses.push(turn.status);
   }
   const normalized = statuses.filter(status => typeof status === 'string').map(status => status.toLowerCase());

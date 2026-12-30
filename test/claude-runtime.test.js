@@ -11,6 +11,8 @@ import { ownClaudeProcess } from '../src/claude-process.js';
 import { createClientRuntime } from '../src/client-runtime.js';
 import { claudeEnvironment } from '../src/claude-profile.js';
 import { resolveProfileExecutionProfile, recheckProfileExecutionProfile } from '../src/audit-profile.js';
+import { createClaudeDecoder } from '../src/claude-decoder.js';
+import { exportAuditReport, readAuditReport } from '../src/audit-store.js';
 
 const fixturePath = fileURLToPath(new URL('./fixtures/claude-runtime-cli.mjs', import.meta.url));
 async function fixture(t, runtimeOptions = {}) {
@@ -109,6 +111,82 @@ test('Claude replay freezes the matching owned root transcript with linked tool 
   assert.doesNotMatch(JSON.stringify(session.events), /opaque (?:private|nested|image) value/);
 });
 
+test('Claude frozen evidence separates startup availability, main-loop usage, query usage and compaction', async t => {
+  const f = await fixture(t);
+  const { run, response, failure } = await f.capture('capture-evidence');
+  assert.equal(failure, null);
+  assert.equal(response.status, 'complete');
+  const { source, agentId, tools, skills, agents, mcpServers, plugins, pluginErrors } = run.claudeStartupInventory;
+  assert.equal(source, 'claude-system-init');
+  assert.equal(agentId, run.source.threadId);
+  assert.deepEqual({ tools, skills, agents, mcpServers, plugins, pluginErrors }, {
+    tools: ['Bash', 'mcp__fixture__read'], skills: ['check'], agents: ['finder'],
+    mcpServers: [{ name: 'fixture', status: 'connected', source: 'project' }],
+    plugins: [{ name: 'fixture@local', version: '1.2.3' }],
+    pluginErrors: [{ name: 'other@local', type: 'load-failed' }],
+  });
+  assert.equal(run.coverage.skills, 'unavailable');
+  const [main, query] = run.usage.observations;
+  assert.equal(main.scope, 'single-submission');
+  assert.equal(query.scope, 'query-pipeline');
+  assert.equal(query.agentId, agentId);
+  assert.equal(query.sourceLine, main.sourceLine);
+  assert.equal(query.nativeEventId, main.nativeEventId);
+  assert.deepEqual(main.values, { input_tokens: 100, output_tokens: 30, cache_creation_input_tokens: 10, cache_read_input_tokens: 20 });
+  assert.deepEqual(query.models, [
+    { model: 'claude-fixture-sonnet', values: { inputTokens: 100, outputTokens: 30, cacheReadInputTokens: 20, cacheCreationInputTokens: 10, thinkingTokens: 7 } },
+    { model: 'claude-fixture-haiku', values: { inputTokens: 80, outputTokens: 12, cacheReadInputTokens: 10, cacheCreationInputTokens: 0, thinkingTokens: null } },
+  ]);
+  const compaction = run.events.find(event => event.kind === 'claude-compaction');
+  assert.equal(compaction.recordedAt, '2026-11-21T11:00:02.000Z');
+  assert.equal(compaction.timestampSource, 'native');
+  assert.ok(Number.isFinite(Date.parse(compaction.observedAt)));
+  assert.notEqual(compaction.observedAt, compaction.recordedAt);
+  assert.deepEqual([compaction.trigger, compaction.preTokens, compaction.postTokens, compaction.durationMs], ['auto', 450, 200, 12]);
+  const terminal = run.events.find(event => event.kind === 'claude-result');
+  assert.deepEqual([terminal.apiDurationMs, terminal.mainLoopTurns, terminal.permissionDenials], [42, 2, 1]);
+  const output = f.paths('frozen-evidence').stdoutPath;
+  await exportAuditReport(run, { output });
+  const reopened = await readAuditReport(output);
+  assert.deepEqual(reopened.claudeStartupInventory, run.claudeStartupInventory);
+  assert.deepEqual(reopened.usage.observations, [main, query]);
+  assert.deepEqual(reopened.events.find(event => event.kind === 'claude-compaction'), compaction);
+  assert.doesNotMatch(JSON.stringify(reopened), /private-(?:fixture|mcp|error|context|denial)|costUSD/);
+});
+
+test('Claude does not publish cumulative query usage without the exact prompt receipt or after a reset', async t => {
+  const f = await fixture(t);
+  for (const mode of ['capture-evidence-no-echo', 'capture-evidence-reset']) {
+    const { run, response, failure } = await f.capture(mode);
+    assert.equal(failure, null);
+    assert.equal(response.status, 'complete');
+    assert.deepEqual(run.usage.observations.map(row => row.scope), ['single-submission']);
+  }
+});
+
+test('Claude capture preserves unknown metrics and rejects unsafe inventory labels without dropping the result', () => {
+  const decoder = createClaudeDecoder({ sessionId: 'session', promptId: 'prompt', workspace: '/fixture' });
+  decoder.consume({ type: 'system', subtype: 'init', session_id: 'session', cwd: '/fixture',
+    tools: [], skills: ['sk-private_fixture_secret'], mcp_servers: [{ name: 'server', status: '/private/status' }, { name: 'claude.ai Gmail' }] });
+  assert.deepEqual(decoder.inventory.tools, []);
+  assert.equal(decoder.inventory.skills, null);
+  assert.equal(decoder.inventory.agents, null);
+  assert.deepEqual(decoder.inventory.mcpServers, [
+    { name: 'server', status: null, source: null }, { name: 'claude.ai Gmail', status: null, source: null },
+  ]);
+  decoder.consume({ type: 'system', subtype: 'compact_boundary', session_id: 'session',
+    compact_metadata: { trigger: 'manual', pre_tokens: -1 } });
+  assert.equal(decoder.events.at(-1).preTokens, null);
+  assert.equal(decoder.events.at(-1).postTokens, null);
+  decoder.consume({ type: 'result', subtype: 'success', is_error: false, result: 'Completed', session_id: 'session',
+    user_message_uuids: ['prompt'], modelUsage: { 'claude-opus-5-6[1m]': { outputTokens: 4, thinkingTokens: 8 } } });
+  assert.equal(decoder.result.complete, true);
+  assert.equal(decoder.result.queryUsage[0].model, 'claude-opus-5-6[1m]');
+  assert.deepEqual(decoder.result.queryUsage[0].values, {
+    inputTokens: null, outputTokens: 4, cacheReadInputTokens: null, cacheCreationInputTokens: null, thinkingTokens: null,
+  });
+});
+
 test('Claude replay falls back to SDK receipt times when the retained prompt fails ownership checks', async t => {
   const f = await fixture(t), result = await f.capture('native-replay-unbound');
   assert.equal(result.failure, null, JSON.stringify(result.failure));
@@ -193,6 +271,13 @@ test('one exact owned command closure is optional bookkeeping after a matching s
   assert.equal(result.capture.shutdown.sdkIteratorJoined, true);
   assert.equal(result.run.coverage.agents, 'partial');
   assert.equal(result.run.nativeReference.turnId, null);
+  const stamped = await f.capture('closure-stamped');
+  assert.equal(stamped.failure, null);
+  assert.equal(stamped.capture.commandClosure.receiptCount, 1);
+  const terminal = stamped.run.events.find(row => row.kind === 'claude-result');
+  assert.equal(terminal.recordedAt, '2026-12-30T10:37:25.522Z');
+  assert.equal(terminal.timestampSource, 'native');
+  assert.ok(terminal.observedAt);
   const ordinary = await f.capture('closure-no-receipt-no-echo');
   assert.equal(ordinary.failure, null);
   assert.equal(ordinary.response.status, 'complete');
@@ -242,7 +327,7 @@ test('a pre-existing failure prevents admitting an otherwise exact host idle', a
 });
 
 test('command closure refuses scope, shape, sequence and post-terminal work mismatches', async t => {
-  for (const mode of ['no-result-echo', 'wrong-command', 'wrong-session', 'extra', 'duplicate', 'wrong-state', 'bad-uuid', 'missing-uuid', 'duplicate-queued',
+  for (const mode of ['no-result-echo', 'wrong-command', 'wrong-session', 'extra', 'duplicate', 'wrong-state', 'bad-uuid', 'bad-time', 'missing-uuid', 'duplicate-queued',
     'missing-queued', 'missing-started', 'reversed', 'sequence-extra', 'after-assistant', 'after-tool', 'after-progress', 'after-result', 'after-unknown', 'error'])
     await t.test(mode, async t => {
       const f = await fixture(t), result = await f.capture('closure-' + mode);
@@ -369,6 +454,15 @@ test('comparison uses named native approval behavior before dispatch with native
   assert.equal(refused.failure.code, 'requested-approval-reviewer-unconfirmed');
   assert.equal(refused.run.turns.length, 0);
   assert.equal(refused.run.source, null);
+});
+
+test('autonomous Claude reports a blocked request and keeps the partial run', async t => {
+  const f = await fixture(t);
+  await writeFile(join(f.home, 'fixture-comparison-approval'), '');
+  const result = await f.capture('queue', { executionMode: 'audit', autonomous: true,
+    onNativeRequest() { assert.fail('Unexpected manual request'); } });
+  assert.ok(result.run.warnings.includes('autonomous-input-required'), JSON.stringify(result.failure));
+  assert.notEqual(result.response.status, 'complete');
 });
 
 test('comparison session approval uses only the offered scoped Claude rule', async t => {

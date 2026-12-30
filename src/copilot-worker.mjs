@@ -12,7 +12,7 @@ import { getAuditProcessIdentity } from './audit-process.js';
 import { assertCopilotEnvironment, assertCopilotRoots, copilotAccountRootIdentities, copilotAuth, copilotExecutableIdentity, copilotId, managedCopilotEnvironment, qualifiedCopilotRoute, COPILOT_SDK_VERSION } from './copilot-profile.js';
 import { decodeCopilotCatalog, selectCopilotSettings } from './copilot-catalog.js';
 import { readCopilotJournal } from './copilot-transcript-reader.mjs';
-import { copilotDecision, copilotPermission } from './copilot-events.js';
+import { copilotDecision, copilotPermission, copilotStartupUsage } from './copilot-events.js';
 
 const ps = promisify(execFile);
 const { binding, env, accountQualification, paths, limit, operation, input } = workerData;
@@ -276,9 +276,18 @@ async function capture({ status, auth, publicAccount }) {
     }
   }
   const onPermissionRequest = () => ({ kind: 'no-result' });
+  const startupUsage = [];
+  let startupUsageOmitted = 0;
   let startProof, startCount = 0, resolveStart;
   const observedStart = new Promise(resolve => { resolveStart = resolve; });
   const onEvent = event => {
+    if (!started) {
+      const usage = copilotStartupUsage(event);
+      if (usage) {
+        if (startupUsage.length < 64) startupUsage.push({ event: usage, observedAt: new Date().toISOString() });
+        else startupUsageOmitted++;
+      }
+    }
     if (event?.type !== 'session.start' || Object.hasOwn(event, 'agentId') || Object.hasOwn(event.data ?? {}, 'agentId')
       || event.checkpoint === true || event.data?.checkpoint === true) return;
     startCount++;
@@ -342,6 +351,7 @@ async function capture({ status, auth, publicAccount }) {
         return;
       }
       if (input.autonomous) {
+        send({ type: 'autonomous-input-required' });
         settlePermission(requestId, { kind: 'user-not-available' }, { source: 'unattended_fallback', outcome: 'autopilot_denied',
           surface: 'sdk', responseCapability: 'headless' });
         return;
@@ -408,6 +418,11 @@ async function capture({ status, auth, publicAccount }) {
       throw new Error('Copilot did not confirm the exact working directory.');
     }
     captureStage = 'turn-execution';
+    const ownedStartupUsage = startupUsage.filter(({ event }) => event.data.accounting.sourceSessionId === sessionId
+      && (event.sessionId == null || event.sessionId === sessionId) && (event.data.sessionId == null || event.data.sessionId === sessionId));
+    if (ownedStartupUsage.length || startupUsageOmitted)
+      send({ type: 'startup-usage', value: { observations: ownedStartupUsage, omitted: startupUsageOmitted } });
+    startupUsage.length = 0;
     started = true;
     const submission = session.send({ prompt: input.task });
     await bounded(Promise.all([submission, done]), input.timeoutMs ?? 2147483647, stop.signal);

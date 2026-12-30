@@ -7,7 +7,7 @@ import { realpathSync } from 'node:fs';
 import { mkdir, lstat, realpath, rm } from 'node:fs/promises';
 import { getAuditProcessIdentity } from './audit-process.js';
 import { createCodexRuntime } from './codex-runtime.js';
-import { CAPTURE_NATIVE_EVENTS, safeText, idHash, count, validId, timestampFromNativeSeconds, nativePath, emptyUsage, safeUsage, skillProjection, eventProjection, linkedAgentCandidates } from './codex-decoder.js';
+import { CAPTURE_NATIVE_EVENTS, safeText, idHash, count, validId, modelId, timestampFromNativeSeconds, nativePath, emptyUsage, safeUsage, skillProjection, eventProjection, linkedAgentCandidates } from './codex-decoder.js';
 import { validateNativeRequest } from './native-requests.js';
 import { createAuditToolCapture } from './audit-tools.js';
 import { createAuditHookCapture } from './audit-hooks.js';
@@ -125,6 +125,7 @@ export async function runAuditCapture(options = {}) {
   const toolCapture = createAuditToolCapture({ maxInvocations: maxItems, maxServers: 1000 });
   const hookCapture = createAuditHookCapture({ maxInvocations: maxItems });
   const hookPackets = [];
+  const modelReroutes = [];
   const run = {
     schemaVersion: 1, kind: 'audit-run', id: safeText(limits.id ?? randomUUID(), 80),
     profile: { profileId: safeText(profile.profileId, 100), profileName: safeText(profile.profileName, 100),
@@ -220,6 +221,42 @@ export async function runAuditCapture(options = {}) {
     return agent;
   };
   let rootThreadId = null, rootTurnId = null, rootTerminalTurn = null;
+  const projectModelEvidence = () => {
+    if (!rootTurnId || (!capture.settingsEvidence.observed && !modelReroutes.length)) return [];
+    const observed = capture.settingsEvidence.observed ??= { source: 'native-turn-event', turns: [] };
+    const ownedTurns = new Set(run.turns.filter(turn => turn.agentId !== rootThreadId || turn.turnId === rootTurnId)
+      .map(turn => `${turn.agentId}\0${turn.turnId}`));
+    const reroutes = modelReroutes.filter(row => row.fromModel && row.toModel && ownedTurns.has(`${row.threadId}\0${row.turnId}`))
+      .sort((a, b) => a.sourceLine - b.sourceLine);
+    const terminal = observed.turns.filter(row => row.threadId === rootThreadId && row.turnId === rootTurnId
+      && row.source === 'turn/completed' && Object.hasOwn(row, 'model'));
+    const terminalModels = new Set(terminal.map(row => row.model));
+    const rootRoutes = reroutes.filter(row => row.threadId === rootThreadId && row.turnId === rootTurnId);
+    const lastRoute = rootRoutes.at(-1);
+    const finalModel = terminal.at(-1)?.model ?? null;
+    const conflictingRoutes = rootRoutes.some((row, index) => {
+      const previous = rootRoutes[index - 1];
+      return previous && previous.toModel !== row.fromModel
+        && (previous.fromModel !== row.fromModel || previous.toModel !== row.toModel);
+    });
+    const ambiguous = terminalModels.size > 1 || terminalModels.has(null) || conflictingRoutes
+      || (lastRoute && finalModel && lastRoute.toModel !== finalModel)
+      || modelReroutes.some(row => row.threadId === rootThreadId
+        && (!row.turnId || row.turnId === rootTurnId && (!row.fromModel || !row.toModel)));
+    const rootFinished = run.turns.some(turn => turn.agentId === rootThreadId
+      && turn.turnId === rootTurnId && turn.observedCompletedAt);
+    const observation = !ambiguous && rootFinished
+      ? finalModel ? terminal.at(-1) : lastRoute : null;
+    const model = observation?.model ?? observation?.toModel ?? null;
+    Object.assign(observed, {
+      threadId: rootThreadId, turnId: rootTurnId, model,
+      modelStatus: ambiguous ? 'ambiguous' : model ? 'observed' : 'unavailable',
+      modelSource: observation?.source ?? observation?.kind ?? null,
+      modelSourceLine: observation?.sourceLine ?? null,
+      reroutes: reroutes.map(({ threadId, turnId, sourceLine, fromModel, toModel }) => ({ threadId, turnId, sourceLine, fromModel, toModel })),
+    });
+    return reroutes;
+  };
   let rootSessionId = null;
   // Keep only bounded, structured IDs from startup ancestry notices when the
   // parent has not been admitted yet. These links are never ownership proof.
@@ -383,7 +420,15 @@ export async function runAuditCapture(options = {}) {
     const event = eventProjection(method, params, sourceLine ?? null);
     if (Number.isSafeInteger(observedAtMs)) event.observedAtMs = observedAtMs;
     event.agentId = tid;
-    if (method !== 'thread/readState/changed') event.turnId ??= threadMap.get(tid).currentTurnId;
+    if (method === 'model/rerouted') {
+      // Join to native turn evidence before retention. Arrival beside another
+      // notification is insufficient to identify the turn.
+      modelReroutes.push(event);
+      capture.byAgent[tid].events++;
+      return;
+    }
+    if (method === 'warning') recordWarning('native-warning');
+    else if (method !== 'thread/readState/changed') event.turnId ??= threadMap.get(tid).currentTurnId;
     if (event.turnId && !validId(event.turnId)) delete event.turnId;
     run.events.push(event);
     capture.byAgent[tid].events++;
@@ -407,11 +452,12 @@ export async function runAuditCapture(options = {}) {
     }
     if (['turn/started', 'turn/completed'].includes(method) && validId(params?.turn?.id)) {
       const fields = Object.fromEntries(['model', 'modelProvider', 'reasoningEffort']
-        .filter(key => params.turn[key] !== undefined).map(key => [key, safeText(params.turn[key], 100) ?? null]));
+        .filter(key => params.turn[key] !== undefined)
+        .map(key => [key, key === 'model' ? modelId(params.turn[key]) : safeText(params.turn[key], 100) ?? null]));
       if (Object.keys(fields).length) {
         capture.settingsEvidence.observed ??= { source: 'native-turn-event', turns: [] };
         if (capture.settingsEvidence.observed.turns.length < maxEvents)
-          capture.settingsEvidence.observed.turns.push({ threadId: tid, turnId: params.turn.id, sourceLine: sourceLine ?? null, ...fields });
+          capture.settingsEvidence.observed.turns.push({ threadId: tid, turnId: params.turn.id, source: method, sourceLine: sourceLine ?? null, ...fields });
       }
     }
     if (method === 'turn/completed' && validId(params?.turn?.id)) {
@@ -480,6 +526,7 @@ export async function runAuditCapture(options = {}) {
           throw new Error('Native request does not belong to the active session and turn');
         if (nativeRequests.size >= MAX_ITEMS) throw new Error(`Native request limit exceeded: ${message.method}`);
         if (nativeRequests.has(key)) throw new Error(`Duplicate native request: ${message.method}`);
+        if (autonomous) recordWarning('autonomous-input-required');
         if (autonomous || typeof onNativeRequest !== 'function') throw new Error(`Native request requires user input: ${message.method}`);
         const item = approvalItems.get(approvalItemKey(validated.params)) ?? null;
         if (validated.method === 'item/fileChange/requestApproval'
@@ -1141,6 +1188,7 @@ export async function runAuditCapture(options = {}) {
       // workspace task-end snapshot. The final callback below adds OTel events
       // delivered during process shutdown.
       capture.checkpoint = 'agent-tree-hydrated';
+      projectModelEvidence();
       try { await onSession?.(run, capture); }
       catch { recordWarning('session-checkpoint-failed'); run.status = 'partial'; capture.status = 'partial'; }
       taskEndEvidence = { nativeEndedAt: new Date(endedTaskAt).toISOString(), complete: taskEndComplete,
@@ -1215,6 +1263,16 @@ export async function runAuditCapture(options = {}) {
   captureStopped = true;
   for (const waiter of notificationWaiters.splice(0)) { if (waiter.timer) clearTimeout(waiter.timer); waiter.resolve(null); }
   await inputSettled;
+  const ownedReroutes = projectModelEvidence();
+  if (ownedReroutes.length) {
+    // Reroute ownership can be established after hydration. Reinsert the
+    // receipts in native order without assigning a clock to hydrated rows.
+    run.events.push(...ownedReroutes);
+    const native = run.events.filter(event => Number.isSafeInteger(event.sourceLine))
+      .sort((a, b) => a.sourceLine - b.sourceLine);
+    let index = 0;
+    run.events = run.events.map(event => Number.isSafeInteger(event.sourceLine) ? native[index++] : event);
+  }
   const tools = toolCapture.result();
   run.toolInvocations = tools.toolInvocations;
   run.mcp = tools.mcp;
