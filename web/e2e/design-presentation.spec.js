@@ -29,13 +29,16 @@ for (const theme of ['light', 'dark']) {
 
   test(`comparison hub and report keep keyboard focus visible in ${theme}`, async ({ page }, testInfo) => {
     await page.getByRole('combobox', { name: 'Theme' }).selectOption(theme);
-    const task = page.getByRole('region', { name: 'Compare a task', exact: true });
+    const task = page.getByRole('region', { name: 'Compare two setups on a task', exact: true });
+    const sessions = page.getByRole('region', { name: 'Compare recorded sessions', exact: true });
     const setups = page.getByRole('region', { name: 'Compare setups', exact: true });
     const saved = page.getByRole('region', { name: 'Saved reports', exact: true });
-    const existing = task.getByRole('link', { name: 'Use existing sessions', exact: true });
+    const existing = sessions.getByRole('link', { name: 'Use existing sessions', exact: true });
     await expect(existing).toHaveAttribute('href', '/compare/sessions');
     await expect(existing).toHaveAccessibleDescription(/\S/);
-    await expect(task.getByRole('link', { name: 'Run a new task', exact: true })).toHaveAttribute('href', '/runs/new');
+    const run = task.getByRole('link', { name: 'Run a new task', exact: true });
+    await expect(run).toHaveAttribute('href', '/runs/new');
+    await expect(run).toHaveAccessibleDescription(/\S/);
     await expect(setups.getByRole('link', { name: 'Choose two profiles', exact: true })).toHaveAttribute('href', '/compare/setups');
     await expect(setups.getByRole('link', { name: 'Inspect a setup', exact: true })).toHaveAttribute('href', '/profiles');
     await expect(saved.getByRole('link', { name: 'Open saved report', exact: true })).toHaveAttribute('href', '/reports/open');
@@ -45,6 +48,8 @@ for (const theme of ['light', 'dark']) {
       await page.screenshot({ path: testInfo.outputPath(`comparisons-${theme}-${width}.png`), fullPage: true });
     }
     await page.getByRole('heading', { name: 'Comparisons', level: 1, exact: true }).focus();
+    await page.keyboard.press('Tab');
+    await expect(run).toBeFocused();
     await page.keyboard.press('Tab');
     await expect(existing).toBeFocused();
     await expect(existing).toHaveCSS('outline-style', 'solid');

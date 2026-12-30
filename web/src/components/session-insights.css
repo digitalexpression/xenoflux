@@ -1,0 +1,65 @@
+.session-detail-grid {
+  display: grid;
+  align-items: start;
+  gap: var(--space-16);
+  grid-template-columns: minmax(0, 1fr) minmax(288px, 30%);
+}
+.session-detail-grid[hidden] { display: none; }
+.session-readings, .session-insights {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-16);
+}
+.session-readings > div { min-width: 0; overflow-wrap: anywhere; }
+.session-insights > .panel { padding: var(--space-16); }
+.session-insights .btn { padding-inline: var(--space-8); }
+.session-insights dl > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding-block: 8px;
+  border-bottom: 1px solid var(--color-divider);
+}
+.session-insights dt { color: var(--color-text-muted); }
+.session-insights dd { font-weight: 600; }
+.session-print {
+  display: flex;
+  height: 72px;
+  justify-content: center;
+  background: var(--color-surface-raised);
+  padding: 4px;
+  border-radius: var(--radius-control);
+}
+.session-print button {
+  display: flex;
+  flex: 1;
+  max-width: 36px;
+  padding: 1px;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.session-print button span { width: 100%; max-width: 12px; border-radius: 6px; }
+.session-print button:hover span, .session-print button:focus-visible span { outline: 2px solid var(--color-link-focus); }
+@media (width < 1080px) {
+  .session-detail-grid { grid-template-columns: minmax(0, 1fr); }
+}
+.session-pressure {
+  display: flex;
+  height: 112px;
+  align-items: stretch;
+  gap: 2px;
+  overflow-x: auto;
+  padding: 8px;
+  background: var(--color-surface-raised);
+  border-radius: var(--radius-control);
+}
+.session-pressure button { display: flex; align-items: end; flex: 1; min-width: 20px; max-width: 52px; cursor: pointer; }
+.session-pressure button span { width: 100%; background: var(--color-control-border); border-radius: 5px 5px 0 0; }
+.session-pressure button:is(:hover, [aria-pressed=true]) span { background: var(--color-profile-selection); }
+.session-pressure button[aria-pressed=true] { outline: 1px solid var(--color-profile-selection); }
+.session-overview .session-facts dd { font-size: var(--text-heading); }
+.session-overview .session-facts { padding-block: 12px; border-block: 1px solid var(--color-divider); }
+.session-readings h2.text-heading { font-size: var(--text-body); font-weight: 600; }
+.session-readings > div > section + section { margin-top: 16px; }

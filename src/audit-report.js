@@ -14,6 +14,8 @@ import { buildAuditConsistency } from './audit-consistency.js';
 import { projectAuditSessionEvidence } from './audit-session-evidence.js';
 import { projectAuditFileInventory } from './audit-file-inventory.js';
 import { projectAuditWorkspacePatch } from './audit-workspace-patch.js';
+import { presentProviderEvidence } from './audit-usage-presentation.js';
+import { summarizeRunCompletion, completionFactsText } from './audit-completion.js';
 
 const EVENT_LIMIT = 50;
 const CONTROL = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
@@ -633,6 +635,7 @@ function compareArtifacts(left, right) {
       captureComplete: value.captureComplete ?? null, timing: value.timing ?? null, status: value.status ?? null,
       ...(stage === 'taskEnd' && value.patchContent ? { patchContent: projectAuditWorkspacePatch(value.patchContent, {
         taskEndFingerprint: value.fingerprint, baselineFingerprint: value.baselineFingerprint, sourcePatchSha256: value.patchSha256,
+        captureComplete: value.captureComplete ?? null, timing: value.timing ?? null,
         ...(typeof (run?.sourceWorkspace?.sourceCommit ?? run?.source?.baseline?.sourceCommit ?? run?.source?.baseline?.commit) === 'string'
           ? { sourceBaselineCommit: run.sourceWorkspace?.sourceCommit ?? run.source?.baseline?.sourceCommit ?? run.source?.baseline?.commit } : {}),
         ...(typeof (run?.sourceWorkspace?.sourceTree ?? run?.source?.baseline?.sourceTree ?? run?.source?.baseline?.tree) === 'string'
@@ -1155,6 +1158,8 @@ function createReportRenderer(markdown) {
   function renderWorkspacePatch(patch, { includeBody = false, indent = '  ' } = {}) {
     if (!patch) return `${indent}Task-end patch content: unavailable`;
     const lines = [`${indent}Task-end patch content: ${shown(patch.status)} · basis ${shown(patch.basis)} · source patch ${shown(patch.sourcePatchSha256)} · redacted text ${shown(patch.textSha256 ?? 'unavailable')}${patch.reason ? ` · ${shown(patch.reason)}` : ''}`];
+    if (patch.testPaths?.length)
+      lines.push(`${indent}Test-related paths changed by the implementation: ${patch.testPaths.map(shown).join(', ')}. Runner checks may include those edits.`);
     if (patch.status === 'available' && includeBody && typeof patch.text === 'string')
       lines.push(...patch.text.split('\n').map(line => `${indent}  ${shown(line)}`));
     return lines.join('\n');
@@ -1191,6 +1196,13 @@ function createReportRenderer(markdown) {
     if (snapshot.coverage && typeof snapshot.coverage === 'object') summary.coverage = snapshot.coverage;
     return safeJson(summary);
   }
+  function renderProviderEvidence(run, indent = '  ') {
+    return presentProviderEvidence(run).flatMap(group => [
+      `${indent}${shown(group.title)}`,
+      `${indent}  ${shown(group.note)}`,
+      ...group.rows.map(({ label, value, detail }) => `${indent}  ${shown(label)} · ${shown(value)}${detail ? ` · ${shown(detail)}` : ''}`),
+    ]);
+  }
   function renderUsage(run) {
     const root = rootUsage(run);
     const lines = [`Usage: root scope ${shown(root.scope)} · ${shown(root.status)} · ${safeJson(root.values)}`];
@@ -1223,6 +1235,7 @@ function createReportRenderer(markdown) {
       }
       lines.push('    Scope is selected responses evidenced in the captured native rollout files. Lifetime cumulative baseline counters describe earlier thread history; they are not captured-response totals. This is not exhaustive usage, billing, or causal evidence.');
     }
+    lines.push(...renderProviderEvidence(run));
     return lines.join('\n');
   }
   function renderHooks(run) {
@@ -1337,6 +1350,7 @@ function createReportRenderer(markdown) {
     lines.push(...renderNativeStorage(run.source, run.capture).map(item => `    ${item}`));
     if (run.source?.observationMode) lines.push(`    Observation: ${shown(run.source.observationMode)}${run.source.rawNativeWireSha256 ? ` · source SHA-256 ${shown(run.source.rawNativeWireSha256)}` : ''}`);
     const observations = list(run.usage?.observations);
+    lines.push(...renderProviderEvidence(run, '    '));
     lines.push(`    Frozen detail: usage observations ${observations.length}${run.usage?.observationsOmitted ? ` · ${run.usage.observationsOmitted} omitted` : ''} · usage scope ${shown(run.usage?.scope)}`);
     for (const item of observations.slice(0, 100)) lines.push(`      Usage ${shown(item.agentId)} · turn ${shown(item.turnId)} · ${shown(item.disposition)} · ${shown(item.source)}${item.sourceLine == null ? '' : ` line ${shown(item.sourceLine)}`} · last ${safeJson(item.last)} · total ${safeJson(item.total)} · context ${shown(item.modelContextWindow)} · present ${safeJson(item.present)}`);
     for (const agent of list(run.usage?.byAgent).slice(0, 50)) lines.push(`      Agent counters ${shown(agent.agentId)} · ${shown(agent.scope)} · snapshots ${shown(agent.snapshots)} · total ${safeJson(agent.total)} · last ${safeJson(agent.last)} · context ${shown(agent.contextWindow)}`);
@@ -1617,6 +1631,7 @@ function createReportRenderer(markdown) {
       `Run: ${shown(run.id)} · source ${shown(source.kind ?? source)}${source.observationMode ? ` · observation ${shown(source.observationMode)}` : ''}`,
       `Native session: ${shown(source.nativeSessionId ?? source.threadId)} · client ${shown(source.clientVersion ?? source.version)} · origin ${shown(source.originator)}`,
       `Source file: ${shown(source.path)} · fingerprint ${shown(source.fingerprint)}`,
+      'Completion:', ...completionFactsText(summarizeRunCompletion(run)).map(fact => `  ${fact}`),
       ...renderSessionEvidence(run),
       ...renderNativeStorage(source, run.capture),
       ...(run.sessionReplay ? [renderSessionReplay(run.sessionReplay, { markdown })] : []),
@@ -1728,6 +1743,7 @@ function createReportRenderer(markdown) {
         if (key !== 'limits') lines.push(`### ${title}`);
       } else lines.push(title, ...summary[key]);
     };
+    section('Completion', 'completion');
     section('Comparison conditions', 'conditions');
     for (const side of ['left', 'right']) {
       const run = value[side] ?? {};

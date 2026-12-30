@@ -29,7 +29,7 @@ export function InspectSessionButton({ selection, label = 'Inspect session', ari
       if (compareWith) {
         const pair = await apiPost<SavedSummary>('/api/compare/inspections', { left: compareWith, right: result.ref });
         if (generation.current === owner) navigate(`/reports/${encodeURIComponent(pair.ref)}`);
-      } else navigate(result.href ?? `/sessions/${encodeURIComponent(result.ref)}`);
+      } else navigate(result.href ?? `/sessions/${encodeURIComponent(result.ref)}`, 'key' in selection ? { state: { sessionKey: selection.key } } : undefined);
     } catch (reason) { if (generation.current === owner) setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { if (generation.current === owner) setBusy(false); }
   }

@@ -21,10 +21,17 @@ function read(): Tray {
 let tray: Tray = typeof window === 'undefined' ? EMPTY : read();
 const listeners = new Set<() => void>();
 
+// Only retain the identity and labels needed by the tray and picker.
+function identity(row: SessionRow | null) {
+  if (!row) return null;
+  const { key, title, vendor, timestamp, profile, client, clientText, project, recordedAt, turns, history, historyText } = row;
+  return { key, title, vendor, timestamp, profile, client, clientText, project, recordedAt, turns, history, historyText };
+}
+
 function write(next: Tray) {
-  tray = next;
+  tray = { left: identity(next.left), right: identity(next.right) };
   try {
-    if (next.left || next.right) window.sessionStorage.setItem(KEY, JSON.stringify(next));
+    if (next.left || next.right) window.sessionStorage.setItem(KEY, JSON.stringify(tray));
     else window.sessionStorage.removeItem(KEY);
   } catch { /* the pair still holds for this page */ }
   listeners.forEach(listener => listener());
@@ -52,3 +59,15 @@ export function toggleTray(row: SessionRow) {
 }
 export function swapTray() { write({ left: tray.right, right: tray.left }); }
 export function clearTray() { write(EMPTY); }
+export function setTrayPair(left: SessionRow, right: SessionRow) {
+  if (left.key !== right.key) write({ left, right });
+}
+
+// Keep the picker available for revisiting recent comparisons in this window.
+// A report never changes in place, and the task declaration stays with it.
+const recentPairs = new Map<string, [SessionRow, SessionRow]>();
+export function rememberPair(ref: string, a: SessionRow, b: SessionRow) {
+  recentPairs.set(ref, [identity(a)!, identity(b)!]);
+  if (recentPairs.size > 20) recentPairs.delete(recentPairs.keys().next().value!);
+}
+export function pairForReport(ref: string) { return recentPairs.get(ref); }

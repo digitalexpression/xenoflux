@@ -20,19 +20,25 @@ export function Landing() {
   const data = overview.data;
   const sessionStatus = data?.sessions.text ?? (overview.loading ? 'Reading sessions…' : null);
   const setupStatus = data?.setups.text ?? (overview.loading ? 'Reading profiles…' : null);
+  const runStatus = data?.runs.text ?? (overview.loading ? 'Checking profiles…' : null);
   return (
     <Page current="compare" title="Comparisons">
       <PageTitle title="Comparisons" breadcrumb={[{ label: 'Comparisons' }]} />
       {overview.error ? <LoadError error={overview.error} onRetry={overview.reload} /> : null}
+      {info?.features.runs ? <section className="panel flex flex-wrap items-center justify-between gap-4" aria-labelledby="compare-task">
+        <div className="flex flex-col gap-1 min-w-0">
+          <h2 id="compare-task" className="text-heading">Compare two setups on a task</h2>
+          <p id="compare-task-detail" className="text-ui">Give both setups the same task and commit, then compare what each one did.</p>
+          {runStatus ? <p className="meta">{runStatus}</p> : null}
+        </div>
+        <Button asChild variant="primary"><Link to="/runs/new" aria-describedby="compare-task-detail"><Play size={16} aria-hidden="true" /> Run a new task</Link></Button>
+      </section> : null}
       <div className="landing-groups">
-        <section className="panel p-0 landing-group" aria-labelledby="compare-task">
-          <h2 id="compare-task" className="panel-head landing-group-heading"><SquareTerminal size={16} aria-hidden="true" /> Compare a task</h2>
+        <section className="panel p-0 landing-group" aria-labelledby="compare-sessions">
+          <h2 id="compare-sessions" className="panel-head landing-group-heading"><SquareTerminal size={16} aria-hidden="true" /> Compare recorded sessions</h2>
           <ul className="landing-actions list-none p-0">
             <li><ActionLink to="/compare/sessions" title="Use existing sessions" icon={History}
               description="Compare two recorded sessions. Reads history only." /></li>
-            {info?.features.runs ? <li><ActionLink to="/runs/new" title="Run a new task" icon={Play}
-              description="Prepare one task for two execution setups."
-              status={data?.runs.text ?? (overview.loading ? 'Checking profiles…' : undefined)} /></li> : null}
           </ul>
           {sessionStatus ? <p className="landing-group-note meta"><Info size={14} aria-hidden="true" /> {sessionStatus}</p> : null}
         </section>
@@ -61,15 +67,15 @@ export function Landing() {
   );
 }
 
-function ActionLink({ to, title, icon: Icon, description, status }: {
-  to: string; title: string; icon: LucideIcon; description: string; status?: string;
+function ActionLink({ to, title, icon: Icon, description }: {
+  to: string; title: string; icon: LucideIcon; description: string;
 }) {
   const id = useId();
   return <Link to={to} className="landing-action" aria-labelledby={`${id}-title`} aria-describedby={`${id}-detail`}>
     <Icon size={16} aria-hidden="true" />
     <span className="landing-action-copy min-w-0 wrap-anywhere">
       <span className="text-ui font-semibold" id={`${id}-title`}>{title}</span>
-      <span className="meta" id={`${id}-detail`}>{description}{status ? <span className="block">{status}</span> : null}</span>
+      <span className="meta" id={`${id}-detail`}>{description}</span>
     </span>
     <ChevronRight size={16} aria-hidden="true" />
   </Link>;

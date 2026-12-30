@@ -177,6 +177,27 @@ export interface SkillDetail {
 export type HistoryState = 'complete' | 'partial' | 'unknown';
 export interface SessionRow {
   key: string;
+  vendor?: NativeClientId;
+  timestamp?: number;
+  model?: string;
+  turnCount?: number;
+  promptGroup?: string;
+  prompt?: string;
+  reply?: string;
+  durationMs?: number;
+  durationBasis?: string;
+  tokens?: number;
+  inputTokens?: number;
+  outputTokens?: number;
+  tokenBasis?: string;
+  toolCount?: number;
+  errorCount?: number;
+  changeCount?: number;
+  compactionCount?: number;
+  checkCount?: number;
+  eventKinds?: string[];
+  eventCount?: number;
+  outcome?: string;
   title: string;
   profile: string;
   client: 'cli' | 'desktop' | 'unknown';
@@ -190,6 +211,7 @@ export interface SessionRow {
 }
 export interface SessionsView {
   sessions: SessionRow[];
+  sources?: { vendor: NativeClientId; profile: string }[];
   profiles: string[];
   partial: { text: string; help: string } | null;
   truncated: boolean;
@@ -276,6 +298,11 @@ export type SkillSourceReference =
       sourceTime: SkillSourceTime | null; timestampNs: string | null; timestamps: { clock: string; source: string; iso: string }[] }
   | { kind: 'unavailable' };
 export interface SessionInspection {
+  providerEvidence?: { title: string; note: string; area?: 'context'; rows: { label: string; value: string; detail?: string }[] }[];
+  contextSamples?: { agentId: string | null; turnId: string | null; recordedAt: string | null; sourceLine: number | null;
+    inputTokens: number; contextWindow: number }[];
+  outcomeStatus?: string;
+  checkCount?: number;
   ref: string; title: string; profile: string; client: string | null; sessionId: string | null;
   mode: string; sourceKind: string; surface: string | null; readContext: string | null; setupHref: string | null;
   savedAt: string | null; frozen: boolean; exportHref: string; execution: { state: string; text: string };
@@ -290,7 +317,8 @@ export interface SessionInspection {
     sourceRef: SkillSourceReference }[] }[];
   compactions: { sessionId: string; eventId: string; label: string }[]; limits: string[];
 }
-export type SessionHarnessEvidence = Pick<SessionInspection, 'settings' | 'turns' | 'skills' | 'compactions' | 'setupHref' | 'mode' | 'coverage'>;
+export type SessionHarnessEvidence = Pick<SessionInspection, 'settings' | 'turns' | 'skills' | 'compactions' | 'setupHref' | 'mode' | 'coverage'
+  | 'contextSamples' | 'outcomeStatus' | 'checkCount' | 'providerEvidence'>;
 export interface SessionControlsComparison {
   schemaVersion: 1;
   basis: 'retained-evidence';
@@ -369,11 +397,14 @@ export interface Report {
   replayRootContext?: { a: { model: string; effort: string; requestedModel: string | null; requestedEffort: string | null };
     b: { model: string; effort: string; requestedModel: string | null; requestedEffort: string | null } };
   attempt?: { title: string; text: string; notStarted: boolean; cells: {
-    side: Side; profile: string; state: 'not-started' | 'completed' | 'failed' | 'unknown'; text: string; detail: string;
+    side: Side; profile: string; state: 'not-started' | 'completed' | 'partial' | 'failed' | 'unknown'; text: string; detail: string;
   }[] };
   association: { basis: AssociationBasis; title: string; text: string };
   counts: Counts;
   summaryLine: string;
+  behaviorFindings?: { id: string; title: string; note: string; cells: {
+    side: Side; profile: string; text: string; steps: { id: string; text: string; sourceLine: number | null }[];
+  }[] }[];
   conditions: { scopeNote?: string; rows: Condition[]; allRows?: Omit<Condition, 'intent'>[]; footer: string; all: Fact[]; setupHref: string | null };
   limits: string[];
   verification: { cells: VerificationCell[]; rows?: CheckAssessmentRow[]; none: boolean; reviews: { text: string; href: string | null } };
@@ -428,6 +459,7 @@ export interface ReviewTaskOptions {
   profiles: RunProfileOption[];
   workspaces: ReviewTaskWorkspaceOption[];
   prompt: string;
+  implementationPrompt?: string;
   includeRecordedContent: boolean;
   defaults: { timeoutMs: number | null };
 }
@@ -453,6 +485,8 @@ export interface ReviewTaskRequest {
   cwd?: string;
   prompt: string;
   includeRecordedContent: boolean;
+  implementation?: boolean;
+  includeCheckOutput?: boolean;
   timeoutMs: number | null;
 }
 export interface ReviewTaskPreview {
@@ -473,6 +507,7 @@ export interface ReviewTaskPreview {
   timeoutMs: number | null;
   inputs: { name: string; path: string; bytes: number; sha256: string; source: string }[];
   contentChoice: string;
+  implementation?: { packet: string; overlap: ('A' | 'B')[]; limitations: string[] };
   summary: string;
   limits: string[];
   willDo: string[];
@@ -515,6 +550,16 @@ export interface ReviewTaskView {
   promptSha256?: string | null;
   includeRecordedContent?: boolean;
   response: { status: 'complete' | 'partial' | 'unavailable'; text: string | null; reason?: string; threadId: string | null; turnId: string | null } | null;
+  implementation?: {
+    packet: string | null;
+    limitations: string[];
+    recommendation: {
+      verdict: 'candidate-1' | 'candidate-2' | 'neither' | 'unclear';
+      reason: string;
+      citations: string[];
+    } | null;
+    note: string;
+  };
   pendingRequests: ReviewTaskPendingRequest[];
   shutdown: { status: string; groupTerminated: boolean; processStatus?: string | null; exitCode?: number | null } | null;
   error: string | null;
@@ -546,7 +591,7 @@ export interface ExportPlan {
   reviewedEvidence?: boolean;
   privacy: string;
 }
-export interface ExportResult { warning?: string; folder: string; files: string[]; contentIncluded: string; replayContentIncluded?: string; reviewPacketFingerprint?: string; reviewPacketRef?: string }
+export interface ExportResult { warning?: string; recentId?: string; folder: string; files: string[]; contentIncluded: string; replayContentIncluded?: string; reviewPacketFingerprint?: string; reviewPacketRef?: string }
 export interface SavedSummary {
   href?: string;
   origin?: 'claude-code-import' | 'copilot-import';
@@ -580,12 +625,18 @@ export interface RunAdvanced {
   networkAccess?: boolean;
   approvalsReviewer?: 'user' | 'auto_review';
   autonomous?: boolean;
+  /** Draft only: Approvals was never chosen, so the form derives it again. */
+  approvalsDefault?: boolean;
+  /** Whole minutes from 1 to 60, per command. */
+  setupTimeoutMinutes?: number;
+  checkTimeoutMinutes?: number;
   setup: { name: string; command: string }[];
 }
 export interface RunRequest {
   clients?: Partial<Record<'a' | 'b', NativeClientId>>;
   execution?: Record<'a' | 'b', ExecutionSelection>;
   task: string;
+  criteria?: string;
   files: string;
   fileRulesFormat?: 'lines';
   a: string;
@@ -624,7 +675,7 @@ export interface RunView {
   headline: string;
   elapsed: string;
   timeUsed: number | null;
-  columns: { side: Side; profile: string; state: string; failure?: string | null; steps: RunStep[] }[];
+  columns: { side: Side; profile: string; state: string; failure?: string | null; completion?: string[]; steps: RunStep[] }[];
   sofar: string;
   reportHref: string | null;
   recovery: { facts: string[]; previewToken?: string } | null;

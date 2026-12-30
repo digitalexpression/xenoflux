@@ -51,8 +51,14 @@ test('keep keyboard focus through session replay, export, and saved reopen', asy
   await tabTo(page, page.getByRole('button', { name: 'Compare sessions', exact: true }));
   await page.keyboard.press('Enter');
   await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
+  await tabTo(page, page.getByRole('link', { name: 'Responses', exact: true }));
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Last recorded response' })).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
   const outcome = page.locator('summary').filter({ hasText: /^Outcome$/ });
-  await tabTo(page, outcome);
+  await expect(outcome).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('heading', { name: 'Last recorded response' })).toBeHidden();
   await page.keyboard.press('Enter');
   await expect(outcome).toBeFocused();
   await expect(page.getByRole('heading', { name: 'Last recorded response' })).toBeVisible();

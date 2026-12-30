@@ -5,7 +5,8 @@ import { chmod, lstat, mkdir, open, readFile, readlink, realpath, rm, symlink, w
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { captureAuditWorkspacePatch } from './audit-workspace-patch.js';
+import { captureAuditImplementationPatch, captureAuditWorkspacePatch } from './audit-workspace-patch.js';
+import { deriveAuditFileInventory } from './audit-file-inventory.js';
 
 const PARENT_MARKER = '.xfx-audit-parent.json';
 const OWNER_MARKER = '.xfx-audit-owner.json';
@@ -35,6 +36,7 @@ function run(command, args, { cwd, input, maxBuffer = 8 * 1024 * 1024, env = {},
       if (code !== 0) return reject(new Error(`Command failed (${basename(command)} ${args[0] ?? ''}, exit ${code})`));
       resolvePromise(Buffer.concat(stdout));
     });
+    child.stdin.on('error', () => {});
     child.stdin.end(input);
   });
 }
@@ -346,7 +348,7 @@ export async function createAuditWorkspace({ repository, commit, expectedTree, d
   }
 }
 
-async function collectDiff(directory, outputDirectory, baselineCommit) {
+async function collectDiff(directory, outputDirectory, baselineCommit, retainTrackedTree = false) {
   const tempIndex = join(outputDirectory, `.xfx-index-${randomUUID()}`);
   const env = { GIT_INDEX_FILE: tempIndex };
   try {
@@ -374,7 +376,7 @@ async function collectDiff(directory, outputDirectory, baselineCommit) {
       const [added, deleted, path] = line.split('\t'); const record = records.find(item => item.path === path);
       if (record) record.binary = added === '-' && deleted === '-';
     }
-    const ignored = (await git(directory, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z', { maxBuffer: 16 * 1024 * 1024 })).toString('utf8').split('\0').filter(Boolean);
+    const ignored = (await git(directory, 'ls-files', '--others', '--ignored', '--exclude-standard', '-z', { env, maxBuffer: 16 * 1024 * 1024 })).toString('utf8').split('\0').filter(Boolean);
     if (ignored.length + records.length > MAX_TREE_ENTRIES) throw new Error('Audit workspace diff exceeds the file count limit');
     let ignoredBytes = 0;
     for (const path of ignored) {
@@ -396,7 +398,8 @@ async function collectDiff(directory, outputDirectory, baselineCommit) {
         binary: null, size, sha256: contentSha256, symlink: info?.isSymbolicLink() ?? false, ignored: true, contentCaptured: false });
     }
     records.sort((left, right) => left.path.localeCompare(right.path));
-    return { patch, records };
+    const trackedTree = retainTrackedTree ? (await git(directory, 'write-tree', { env })).toString('ascii').trim() : null;
+    return { patch, records, trackedTree };
   } finally { await rm(tempIndex, { force: true }); await rm(`${tempIndex}.lock`, { force: true }); }
 }
 
@@ -411,25 +414,83 @@ async function ensureOutput(outputDirectory, workspace) {
   return output.canonical;
 }
 
+async function rebuildPostSetupTree(directory, output, baselineCommit, snapshot) {
+  const patchPath = join(output, `${snapshot.label}.patch`);
+  if (patchPath !== snapshot.patchPath || !Number.isSafeInteger(snapshot.patchBytes)
+    || snapshot.patchBytes < 0 || snapshot.patchBytes > MAX_PATCH_BYTES)
+    throw new Error('Post-setup snapshot patch is unavailable');
+  const patchFile = await open(patchPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  let patch;
+  try {
+    const info = await patchFile.stat();
+    if (!info.isFile() || info.nlink !== 1 || info.size !== snapshot.patchBytes)
+      throw new Error('Post-setup snapshot patch identity changed');
+    patch = Buffer.alloc(info.size);
+    for (let offset = 0; offset < patch.length;) {
+      const { bytesRead } = await patchFile.read(patch, offset, patch.length - offset, offset);
+      if (!bytesRead) throw new Error('Post-setup snapshot patch was truncated');
+      offset += bytesRead;
+    }
+    if (hash(patch) !== snapshot.patchSha256) throw new Error('Post-setup snapshot patch digest changed');
+  } finally { await patchFile.close(); }
+  const tempIndex = join(output, `.xfx-index-${randomUUID()}`);
+  const env = { GIT_INDEX_FILE: tempIndex };
+  try {
+    await git(directory, 'read-tree', baselineCommit, { env });
+    if (patch.length) await git(directory, 'apply', '--cached', '--binary', '--whitespace=nowarn', '-', { env, input: patch });
+    return (await git(directory, 'write-tree', { env })).toString('ascii').trim();
+  } finally { await rm(tempIndex, { force: true }); await rm(`${tempIndex}.lock`, { force: true }); }
+}
+
+async function deriveTaskPatch(directory, output, authorityInfo, before, end, taskEndTree) {
+  const inventory = deriveAuditFileInventory(before, end);
+  if (before?.directory !== directory || before?.label !== 'before-task' || !before.trackedTree || !taskEndTree
+    || inventory.status !== 'recorded'
+    || [before, end].some(snapshot => snapshot.files.some(file => file.oldMode === '160000' || file.newMode === '160000')))
+    return null;
+  const postSetupTree = await rebuildPostSetupTree(directory, output, authorityInfo.baselineCommit, before);
+  if (postSetupTree !== before.trackedTree) return null;
+  const paths = inventory.entries.filter(entry => entry.origin === 'tracked').map(entry => entry.path);
+  const args = ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-color'];
+  const names = await git(directory, ...args, '--name-only', '-z', postSetupTree, taskEndTree, '--', { maxBuffer: MAX_PATCH_BYTES });
+  if (JSON.stringify(names.toString('utf8').split('\0').filter(Boolean).sort()) !== JSON.stringify(paths.toSorted())) return null;
+  const numstat = await git(directory, ...args, '--numstat', '-z', postSetupTree, taskEndTree, '--', { maxBuffer: MAX_PATCH_BYTES });
+  const patch = await git(directory, ...args, '--binary', '--full-index', '--unified=8', '--src-prefix=a/', '--dst-prefix=b/',
+    postSetupTree, taskEndTree, '--', { maxBuffer: MAX_PATCH_BYTES });
+  await authority(directory, authorityInfo.ids);
+  return { patch, postSetupTree, taskEndTree, paths, hasBinary: numstat.toString('utf8').split('\0').some(row => row.startsWith('-\t-\t')) };
+}
+
 /** Capture a point-in-time diff without changing the workspace index. */
 export async function snapshotAuditWorkspace({ directory, outputDirectory, label, owner, retainPatchContent = false,
-  sourceBaselineCommit, sourceBaselineTree, baselineFingerprint } = {}) {
+  sourceBaselineCommit, sourceBaselineTree, baselineFingerprint, retainTrackedTree = false,
+  postSetupSnapshot, verifiedTaskEnd = false } = {}) {
   const name = labelName(label), authorityInfo = await authority(directory, owner), workspace = await canonicalDirectory(authorityInfo.workspace, 'Audit workspace');
   const output = await ensureOutput(outputDirectory, workspace.canonical);
-  const diff = await collectDiff(workspace.canonical, output, authorityInfo.baselineCommit);
+  const diff = await collectDiff(workspace.canonical, output, authorityInfo.baselineCommit, retainTrackedTree || verifiedTaskEnd);
   await authority(workspace.canonical, owner);
   const patchHash = hash(diff.patch), fingerprint = hash(Buffer.from(JSON.stringify({ patchHash, records: diff.records })));
   const patchPath = join(output, `${name}.patch`), metadataPath = join(output, `${name}.json`);
   const metadata = { schemaVersion: 1, kind: 'audit-workspace-snapshot', label: name, directory: workspace.canonical,
     capturedAt: new Date().toISOString(), status: diff.records.length ? 'changed' : 'clean', fingerprint, patchSha256: patchHash,
-    patchBytes: diff.patch.length, files: diff.records, ignoredContentsEmbedded: false, ignoredContentFingerprint: 'sha256-per-path' };
+    patchBytes: diff.patch.length, files: diff.records, ignoredContentsEmbedded: false, ignoredContentFingerprint: 'sha256-per-path',
+    ...(retainTrackedTree ? { trackedTree: diff.trackedTree } : {}) };
   let patchCreated = false;
   try { await writeExclusive(patchPath, diff.patch); patchCreated = true; await chmod(patchPath, 0o600); await writeExclusive(metadataPath, metadata); }
   catch { if (patchCreated) await rm(patchPath, { force: true }); throw new Error('Snapshot could not be written without overwriting existing files'); }
-  return { ...metadata, patchPath, metadataPath,
-    ...(retainPatchContent ? { patchContent: captureAuditWorkspacePatch(diff.patch, metadata, {
+  const snapshot = { ...metadata, patchPath, metadataPath };
+  if (postSetupSnapshot !== undefined) {
+    const derived = verifiedTaskEnd && baselineFingerprint === postSetupSnapshot?.fingerprint
+      ? await deriveTaskPatch(workspace.canonical, output, authorityInfo, postSetupSnapshot, snapshot, diff.trackedTree).catch(() => null) : null;
+    snapshot.patchContent = captureAuditImplementationPatch(metadata, baselineFingerprint, {
+      commit: authorityInfo.insideMarker.sourceCommit, tree: authorityInfo.insideMarker.sourceTree,
+    }, derived);
+  } else if (retainPatchContent) {
+    snapshot.patchContent = captureAuditWorkspacePatch(diff.patch, metadata, {
       sourceBaselineCommit, sourceBaselineTree, baselineFingerprint, hasBinary: diff.records.some(record => record.binary === true),
-    }) } : {}) };
+    });
+  }
+  return snapshot;
 }
 
 /** Mark the runner's lifecycle state for safe cleanup checks. */

@@ -108,6 +108,12 @@ test('opaque listed sessions preserve distinct owners with the same native ID an
   const left = { client: 'claude-code', token: claude.token }, right = { client: 'copilot', token: copilot.token };
   const imported = await app.request('/api/compare/sessions/import', { left, right });
   const mixed = await app.request('/api/compare/sessions/import', { left: { client: 'codex', token: codex.token }, right });
+  for (const [first, side] of [[imported, left], [mixed, { client: 'codex', token: codex.token }]]) {
+    const saved = await app.request('/api/decision', { ref: first.ref, code: 'a', setup: 'b', rationale: 'Original pair', revision: 0 });
+    const repeated = await app.request('/api/compare/sessions/import', { left: side, right });
+    assert.equal(saved.revision, 1);
+    assert.deepEqual(await app.request('/api/decision?ref=' + encodeURIComponent(repeated.ref)), saved);
+  }
   const codexMixed = await exportAndReopen(app, mixed.ref);
   assert.deepEqual([codexMixed.view.a.nativeClient, codexMixed.view.b.nativeClient], ['codex', 'copilot']);
   assert.equal(codexMixed.view.a.provenance.surface, 'cli');
@@ -159,4 +165,53 @@ test('permission choices are scoped, failure is visible and prior paired evidenc
   const limitedReport = await app.request('/api/reports/e.' + limited.id);
   assert.match(limitedReport.attempt.cells[0].text, /limit reached/i);
   assert.equal(limitedReport.attempt.cells[1].state, 'completed');
+});
+
+test('Orbit binds vendor keys to listed profiles, keeps native previews metadata-only, and freezes mixed comparisons', async t => {
+  const app = await httpFixture(t);
+  const list = async vendor => (await app.request('/api/sessions?vendor=' + vendor + '&profile=' + encodeURIComponent(names[vendor]))).sessions[0];
+  const base = await app.request('/api/sessions');
+  assert.ok(base.sessions.every(row => row.vendor === 'codex'));
+  for (const [vendor, profile] of Object.entries(names))
+    assert.ok(base.sources.some(source => source.vendor === vendor && source.profile === profile));
+  await app.request('/api/sessions?vendor=copilot', undefined, 400);
+  await app.request('/api/sessions?vendor=copilot&profile=baseline', undefined, 400);
+  await app.request('/api/sessions/preview?key=listed.' + 'q'.repeat(300), undefined, 400);
+  await app.request('/api/sessions/preview?key=listed.' + 'q'.repeat(43), undefined, 410);
+  const codex = await list('codex'), claude = await list('claude-code'), copilot = await list('copilot');
+  assert.equal((await list('claude-code')).key, claude.key);
+  assert.equal((await list('copilot')).key, copilot.key);
+  assert.notEqual(claude.key, copilot.key);
+  for (const row of [claude, copilot]) {
+    assert.match(row.key, /^listed\.[\w-]{43}$/);
+    assert.deepEqual(await app.request('/api/sessions/preview?key=' + row.key), row);
+    assert.doesNotMatch(JSON.stringify(row), /"token":|accountToken|configRoot|00000000-0000|Stored (Claude|Copilot) answer|\/private-/);
+  }
+  const left = claude.key, right = copilot.key;
+  await app.request('/api/compare/sessions', { left, right: left }, 400);
+  const association = await app.request('/api/compare/sessions/association?left=' + left + '&right=' + right);
+  assert.equal(association.basis, 'unknown');
+  assert.deepEqual(association.sides, { a: claude, b: copilot });
+  const inspected = await app.request('/api/sessions/inspect', { key: left });
+  assert.equal((await app.request('/api/sessions/inspect/' + inspected.ref)).client, 'claude-code');
+  const mixed = await app.request('/api/compare/sessions', { left: codex.key, right, sameTask: 'Synthetic task', variables: ['Model'] });
+  const mixedView = await app.request('/api/reports/' + mixed.ref);
+  assert.deepEqual([mixedView.a.nativeClient, mixedView.b.nativeClient], ['codex', 'copilot']);
+  assert.equal(mixedView.association.basis, 'user-declared');
+  const comparison = await app.request('/api/compare/sessions', { left, right });
+  const { view } = await exportAndReopen(app, comparison.ref);
+  assert.deepEqual([view.a.nativeClient, view.b.nativeClient], ['claude-code', 'copilot']);
+  const secondId = randomUUID();
+  await writeFile(app.transcript.replace(duplicateSession, secondId), (await readFile(app.transcript, 'utf8'))
+    .replaceAll(duplicateSession, secondId).replace('Private Claude list title', 'Another task'), { mode: 0o600 });
+  const same = await app.request('/api/sessions?vendor=claude-code&profile=Claude%20managed');
+  const other = same.sessions.find(row => row.title === 'Another task');
+  assert.notEqual(other.key, left);
+  const pair = await app.request('/api/compare/sessions', { left, right: other.key });
+  const sameProfile = await app.request('/api/reports/' + pair.ref);
+  assert.deepEqual([sameProfile.a.session, sameProfile.b.session], [duplicateSession, secondId]);
+  await rm(app.transcript);
+  await app.request('/api/compare/sessions', { left, right }, 422);
+  const retained = await app.request('/api/reports/' + comparison.ref);
+  assert.deepEqual(retained.replay, view.replay);
 });

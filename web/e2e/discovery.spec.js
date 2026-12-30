@@ -65,7 +65,7 @@ test('Profiles keeps discovery collapsed and opens installation findings in plac
   await expect(discovery).toHaveCount(0);
   await expect(toggle).toBeFocused();
   await page.getByRole('link', { name: 'Comparisons', exact: true }).click();
-  await expect(page.getByRole('heading', { level: 2, name: 'Compare a task', exact: true })).toBeVisible();
+  await expect(page.getByRole('heading', { level: 2, name: 'Compare recorded sessions', exact: true })).toBeVisible();
   await expect(page.getByRole('heading', { level: 2, name: 'Compare setups', exact: true })).toBeVisible();
 });
 

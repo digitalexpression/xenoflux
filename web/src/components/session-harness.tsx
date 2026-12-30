@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Link } from 'react-router';
 import type { SessionHarnessEvidence, SkillSourceReference } from '@/api/types';
 import { Disclosure } from '@/components/controls';
@@ -27,6 +28,43 @@ function SkillReference({ reference }: { reference: SkillSourceReference }) {
       return exhaustive;
     }
   }
+}
+
+export function ContextPressure({ data }: { data: SessionHarnessEvidence }) {
+  const samples = data.contextSamples ?? [];
+  const [selected, setSelected] = useState<number>();
+  const ratio = (index: number) => 100 * samples[index]!.inputTokens / samples[index]!.contextWindow;
+  const peak = samples.reduce((best, _, i) => ratio(i) > ratio(best) ? i : best, 0);
+  const index = selected !== undefined && samples[selected] ? selected : peak;
+  const active = samples[index];
+  const percent = (i: number) => ratio(i).toLocaleString(undefined, { maximumFractionDigits: 1 }) + '%';
+  return <section className="flex flex-col gap-2 min-w-0" aria-label="Context pressure">
+    <h3 className="text-body font-semibold">Context pressure</h3>
+    {active ? <>
+      <p className="text-ui">Highest observed input ratio · <strong>{percent(peak)}</strong></p>
+      <div role="toolbar" aria-label="Recorded context observations" className="session-pressure">
+        {samples.map((sample, i) => <button key={i} type="button" aria-pressed={i === index}
+          title={`Observation ${i + 1} · ${percent(i)}`} aria-label={`Observation ${i + 1} · ${sample.inputTokens} input tokens of ${sample.contextWindow}`}
+          tabIndex={i === index ? 0 : -1} onClick={() => setSelected(i)}
+          onKeyDown={event => {
+            const next = event.key === 'ArrowLeft' ? Math.max(0, i - 1) : event.key === 'ArrowRight' ? Math.min(samples.length - 1, i + 1)
+              : event.key === 'Home' ? 0 : event.key === 'End' ? samples.length - 1 : null;
+            if (next === null) return;
+            event.preventDefault();
+            setSelected(next);
+            event.currentTarget.parentElement?.querySelectorAll('button')[next]?.focus();
+          }}>
+          <span style={{ height: Math.max(2, Math.min(100, ratio(i))) + '%' }} />
+        </button>)}
+      </div>
+      <div className="text-ui wrap-anywhere" aria-live="polite">
+        <p>Observation {index + 1} of {samples.length} · {active.inputTokens.toLocaleString()} input tokens of {active.contextWindow.toLocaleString()} · {percent(index)}</p>
+        <p className="meta">{[active.recordedAt, active.agentId && 'Session ' + active.agentId, active.turnId && 'Turn ' + active.turnId,
+          active.sourceLine != null && 'Source line ' + active.sourceLine].filter(Boolean).join(' · ')}</p>
+      </div>
+      <p className="hint">Each bar compares one response’s input with its reported context window. These samples do not reveal everything the model could see.</p>
+    </> : <p className="hint">No paired input and context-window measurements available. Total tokens cannot show how full the context was.</p>}
+  </section>;
 }
 
 export function SessionHarness({ data, onOpenCompaction, headingLevel = 2, sectionId = 'session-harness', titleId = 'harness-title', section = 'all' }: {
@@ -59,6 +97,8 @@ export function SessionHarness({ data, onOpenCompaction, headingLevel = 2, secti
             <p className="meta">{turn.source} · Session {turn.agentId ?? 'unknown'} · Turn {turn.turnId ?? 'unknown'} · Source line {turn.sourceLine ?? 'unknown'}</p>
           </li>)}</ol> : <p className="text-ui">Historical turn settings are unavailable from this source.</p>}
         </Disclosure>
+        {data.providerEvidence?.filter(group => group.area !== 'context').map(group =>
+          <ProviderEvidenceGroup key={group.title} group={group} />)}
         <Disclosure label={`Skill observations (${observedSkills.length})`} expandedLabel="Hide skill observations">
           {observedSkills.length ? <ul className="list-disc pl-5 text-ui">{observedSkills.map((skill, index) => <li key={index} className="wrap-anywhere"><strong>{skill.name}</strong>
             <ul className="list-disc pl-5">{skill.observations.map((observation, index) => <li key={index}>{observation.kind} · session {observation.agentId ?? 'unknown'} · turn {observation.turnId ?? 'unknown'} · <SkillReference reference={observation.sourceRef} /></li>)}</ul>
@@ -70,11 +110,26 @@ export function SessionHarness({ data, onOpenCompaction, headingLevel = 2, secti
         </Disclosure> : null}
         </> : null}
         {section !== 'harness' ? <>
+        {section === 'context' ? <ContextPressure data={data} /> : null}
         <Subheading className="text-body font-semibold">Compaction and scope</Subheading>
         <p className="hint">A recorded summary is not the full effective context. Compare the opening goal with summaries and later activity to judge scope yourself.</p>
+        {data.providerEvidence?.filter(group => group.area === 'context').map(group =>
+          <ProviderEvidenceGroup key={group.title} group={group} />)}
         {data.compactions.length ? <div className="flex flex-wrap gap-2">{data.compactions.map(event => <Button key={event.eventId} onClick={() => onOpenCompaction(event.sessionId, event.eventId)}>{event.label}</Button>)}</div>
           : <p className="text-ui">No compaction events are available in this replay. This does not prove the session never compacted.</p>}
         </> : null}
         {section !== 'context' && data.setupHref ? <Link to={data.setupHref}>Inspect today’s setup (a separate snapshot)</Link> : null}
       </section>;
+}
+
+function ProviderEvidenceGroup({ group }: { group: NonNullable<SessionHarnessEvidence['providerEvidence']>[number] }) {
+  return <Disclosure label={group.title} expandedLabel={`Hide ${group.title}`}>
+    <p className="hint">{group.note}</p>
+    {group.rows.length ? <dl className="flex flex-col gap-2 text-ui wrap-anywhere">
+      {group.rows.map((row, index) => <div key={index}>
+        <dt className="font-medium">{row.label}</dt>
+        <dd>{row.value}{row.detail ? <p className="meta">{row.detail}</p> : null}</dd>
+      </div>)}
+    </dl> : null}
+  </Disclosure>;
 }

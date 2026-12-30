@@ -1,5 +1,6 @@
+import { isSessionMessage } from '@/lib/session-message';
 import { useLayoutEffect, useRef } from 'react';
-import { Activity, Layers3 } from 'lucide-react';
+import { Activity, Download, GitCompareArrows, Layers3 } from 'lucide-react';
 import { Link, useLocation, useParams, useSearchParams } from 'react-router';
 import { apiGet } from '@/api/client';
 import type { SessionInspection } from '@/api/types';
@@ -7,6 +8,7 @@ import { Loading, LoadError, Page, PageTitle, useInfo } from '@/components/layou
 import { Disclosure } from '@/components/controls';
 import { InfoNotice, SimulatedNote } from '@/components/notices';
 import { SessionReplayView, type ReplayHandle } from '@/components/session-replay';
+import { SessionHighlights, SessionInsights } from '@/components/session-insights';
 import { SessionHarness } from '@/components/session-harness';
 import { Button } from '@/components/ui/button';
 import { useResource } from '@/lib/useResource';
@@ -15,10 +17,10 @@ import { ClosingResponse } from './Report';
 const number = (value: number | null) => value === null ? 'Unknown' : value.toLocaleString();
 const duration = (value: number | null) => value === null ? 'Unknown' : `${(value / 1000).toLocaleString()} s`;
 const clients: Record<string, string> = { codex: 'Codex', 'claude-code': 'Claude Code', copilot: 'GitHub Copilot' };
-type Facet = 'overview' | 'activity' | 'harness' | 'context' | 'usage' | 'outcome' | 'source';
+type Facet = 'overview' | 'responses' | 'activity' | 'harness' | 'context' | 'usage' | 'outcome' | 'source';
 type EvidenceFacet = Exclude<Facet, 'activity'>;
 const facets: { id: EvidenceFacet; label: string }[] = [
-  { id: 'overview', label: 'Overview' }, { id: 'harness', label: 'Harness' },
+  { id: 'overview', label: 'Overview' }, { id: 'responses', label: 'Responses' }, { id: 'harness', label: 'Harness' },
   { id: 'context', label: 'Context' }, { id: 'usage', label: 'Usage' }, { id: 'outcome', label: 'Outcome' }, { id: 'source', label: 'Source' },
 ];
 const legacySections: Record<string, Facet> = { '#session-harness': 'harness', '#session-usage': 'usage', '#session-history': 'activity' };
@@ -27,6 +29,7 @@ export function Session() {
   const { ref = '' } = useParams();
   const [params, setParams] = useSearchParams();
   const location = useLocation();
+  const navState = location.state;
   const requested = params.get('section');
   const facet = requested === 'activity' ? 'activity'
     : facets.find(item => item.id === requested)?.id ?? legacySections[location.hash] ?? 'overview';
@@ -36,6 +39,8 @@ export function Session() {
   function facetParams(current: URLSearchParams, section: Facet) {
     const next = new URLSearchParams(current);
     next.set('section', section);
+    next.delete('pin');
+    next.delete('record');
     if (section === 'activity' && evidenceFacet !== 'overview') next.set('evidence-section', evidenceFacet);
     else next.delete('evidence-section');
     return next;
@@ -44,7 +49,7 @@ export function Session() {
     return `?${facetParams(params, section)}`;
   }
   function showFacet(section: Facet, replace = false) {
-    setParams(current => facetParams(current, section), { replace, preventScrollReset: true });
+    setParams(current => facetParams(current, section), { replace, state: navState, preventScrollReset: true });
   }
   function openSourceEvent(sessionId: string, eventId: string) {
     showFacet('activity');
@@ -67,30 +72,35 @@ export function Session() {
   const data = view.data;
   const roots = data?.replay?.sessions.filter(session => session.parentId === null) ?? [];
   const root = roots.length === 1 ? roots[0] : undefined;
-  const openingTask = root?.events.find(event => event.kind === 'message' && event.role === 'user');
+  const openingTask = root?.events.find(event => isSessionMessage(event,'user'));
   return <Page current="sessions" title={data?.title ?? 'Session inspection'}>
     {view.error ? <LoadError error={view.error} onRetry={view.reload} /> : null}
     {view.loading && !data ? <Loading label="Reading retained session evidence…" /> : null}
     {data ? <>
       <PageTitle breadcrumb={[{ label: 'Sessions', to: '/sessions' }, { label: 'Inspect session' }]} title={data.title}
         subtitle={`${data.profile} · ${clients[data.client ?? ''] ?? 'Client unknown'} · ${data.mode}`}
-        actions={<><Link className="btn" to={`/sessions/native?compareWith=${encodeURIComponent(ref)}`}>Compare with another session</Link><Link className="btn" to={data.exportHref}>Export session</Link></>} />
+        actions={<>
+          <Link className="btn btn-primary" to={`/sessions/native?compareWith=${encodeURIComponent(ref)}`}><GitCompareArrows data-icon="inline-start" />Compare with another session</Link>
+          <Link className="btn" to={data.exportHref}><Download data-icon="inline-start" />Export session</Link>
+        </>} />
       {info?.mode === 'demo' ? <SimulatedNote /> : null}
       <div className="flex flex-col gap-1">
         <p className="text-body font-medium">{data.execution.text} · Task success is not verified by completion alone.</p>
-        <p className="hint">{data.frozen ? 'Frozen report' : 'Retained snapshot'} · Missing evidence stays unknown. <Link to={facetHref('source')}>View coverage and limits</Link></p>
+        <p className="hint">{data.frozen ? 'Frozen report' : 'Retained snapshot'} · Missing evidence stays unknown. <Link state={navState} to={facetHref('source')}>View coverage and limits</Link></p>
       </div>
       <nav aria-label="Session views" className="session-facets">
-        <Link className="gap-2" to={facetHref(evidenceFacet)} preventScrollReset aria-current={facet !== 'activity' ? 'page' : undefined}>
+        <Link className="gap-2" state={navState} to={facetHref(evidenceFacet)} preventScrollReset aria-current={facet !== 'activity' ? 'page' : undefined}>
           <Layers3 className="size-4" aria-hidden="true" />Grouped evidence
         </Link>
-        <Link className="gap-2" to={facetHref('activity')} preventScrollReset aria-current={facet === 'activity' ? 'page' : undefined}>
+        <Link className="gap-2" state={navState} to={facetHref('activity')} preventScrollReset aria-current={facet === 'activity' ? 'page' : undefined}>
           <Activity className="size-4" aria-hidden="true" />Session replay
         </Link>
       </nav>
       {facet !== 'activity' ? <nav aria-label="Session sections" className="session-facets">
-        {facets.map(item => <Link key={item.id} to={facetHref(item.id)} preventScrollReset aria-current={facet === item.id ? 'page' : undefined}>{item.label}</Link>)}
+        {facets.map(item => <Link key={item.id} state={navState} to={facetHref(item.id)} preventScrollReset aria-current={facet === item.id ? 'page' : undefined}>{item.label}</Link>)}
       </nav> : null}
+      <div className="session-detail-grid" hidden={facet === 'activity'}>
+      <div className="session-readings">
       <div hidden={facet !== 'overview'}>
         <section className="session-overview" aria-labelledby="session-overview-title">
           <h2 id="session-overview-title" className="text-heading">Overview</h2>
@@ -102,7 +112,7 @@ export function Session() {
           <p className="hint">{data.workflow.coverageNote}</p>
         </section>
       </div>
-      <div hidden={facet !== 'overview' && facet !== 'context'}>
+      <div hidden={facet !== 'overview' && facet !== 'responses' && facet !== 'context'}>
         <section className="flex flex-col gap-3" aria-labelledby="opening-task-title">
           <h2 id="opening-task-title" className="text-heading">First retained user message</h2>
           <p className="session-task text-body">{openingTask?.body ? openingTask.body.slice(0, 600) + (openingTask.body.length > 600 ? '…' : '') : 'No readable user message is available in this capture.'}</p>
@@ -118,7 +128,16 @@ export function Session() {
         <dl className="flex flex-wrap gap-x-6 gap-y-2 mt-2 text-ui">{data.coverage.map(row => <div key={row.name}><dt className="font-medium">{row.name}</dt><dd>{row.state}{row.note ? <p className="hint">{row.note}</p> : null}</dd></div>)}</dl>
       </InfoNotice>
       </div>
-      <div hidden={facet !== 'overview' && facet !== 'outcome'}>
+      <div hidden={facet !== 'overview' && facet !== 'responses' && facet !== 'outcome'}>
+      {facet === 'outcome' ? <section aria-label="Verification" className="flex flex-col gap-2">
+        <h2 className="text-heading">Verification</h2>
+        <dl className="session-facts text-ui">
+          <div><dt>Process</dt><dd>{data.execution.text}</dd></div>
+          <div><dt>Checks recorded</dt><dd>{data.checkCount ?? 'Unknown'}</dd></div>
+          <div><dt>Result</dt><dd>{data.outcomeStatus?.replaceAll('-', ' ') ?? 'Unknown'}</dd></div>
+        </dl>
+        <p className="hint">A completed session and a recorded answer cannot prove the task succeeded.</p>
+      </section> : null}
       {data.replay ? <section className="flex flex-col gap-3" aria-labelledby="session-response">
         <h2 id="session-response" className="text-heading">Last recorded response</h2>
         <ClosingResponse single replay={data.replay} side="a" profile={data.profile}
@@ -129,6 +148,8 @@ export function Session() {
       </section> : null}
       {!data.replay ? <InfoNotice title="Recorded response unavailable">No replay was retained. Completion alone does not verify task success.</InfoNotice> : null}
       </div>
+      {facet === 'overview' || facet === 'outcome' || facet === 'harness' ?
+        <SessionHighlights data={data} onOpen={openSourceEvent} tools={facet === 'harness'} /> : null}
       <div hidden={facet !== 'harness'}><SessionHarness data={data} section="harness" onOpenCompaction={openSourceEvent} /></div>
       <div hidden={facet !== 'context'}><SessionHarness data={data} section="context" sectionId="session-context" titleId="context-title"
         onOpenCompaction={openSourceEvent} /></div>
@@ -139,6 +160,7 @@ export function Session() {
           {([['Input', data.workflow.counters.input], ['Cached input (within input)', data.workflow.counters.cachedInput], ['Output', data.workflow.counters.output], ['Reasoning (within output)', data.workflow.counters.reasoning], ['Captured total', data.workflow.counters.total]] as const).map(([name, value]) => <div key={name}><dt className="font-medium">{name}</dt><dd>{number(value)}</dd></div>)}
           <div><dt className="font-medium">Recorded span</dt><dd>{duration(data.workflow.durationMs)}</dd></div>
         </dl>
+        <p className="hint">Tokens are pieces of text the model processes. Cached input is part of input, and reasoning is part of output.</p>
         <p className="hint">{data.workflow.usageNote}</p><p className="hint">{data.workflow.timingNote}</p><p className="hint">{data.workflow.coverageNote}</p>
         <Disclosure label={`Per-session measurements (${data.agents.length})`} expandedLabel="Hide per-session measurements">
           <ul className="list-none flex flex-col gap-3">{data.agents.map(agent => <li key={agent.id} className="text-ui wrap-anywhere">
@@ -148,11 +170,6 @@ export function Session() {
         </Disclosure>
       </section>
       </div>
-      <div hidden={facet !== 'activity'}>
-      <div id="session-history" className="scroll-mt-4">{data.replay ? <SessionReplayView ref={replay} visible={facet === 'activity'}
-        onReturnToEvidence={returnToEvidence} sides={[{ side: 'a', profile: data.profile, client: data.client ?? undefined, replay: data.replay }]} />
-        : <InfoNotice title="Recorded activity unavailable">No replay was retained. The evidence and its limits remain inspectable.</InfoNotice>}</div>
-      </div>
       <div hidden={facet !== 'source'}><div className="session-source">
       <Disclosure label="Session identity and source" expandedLabel="Hide session identity and source">
         <dl className="flex flex-col gap-2 text-ui wrap-anywhere"><div><dt className="font-medium">Native session</dt><dd className="font-mono">{data.sessionId ?? 'Not recorded'}</dd></div>
@@ -161,6 +178,14 @@ export function Session() {
       </Disclosure>
       <InfoNotice title="What we could not see" headingLevel={2}><ul className="list-disc pl-5">{data.limits.map(limit => <li key={limit}>{limit}</li>)}</ul></InfoNotice>
       </div></div>
+      </div>
+      <SessionInsights data={data} key={ref} noteKey={typeof navState?.sessionKey === 'string' ? navState.sessionKey : `session:${ref}`} onOpen={openSourceEvent} />
+      </div>
+      <div hidden={facet !== 'activity'}>
+      <div id="session-history" className="scroll-mt-4">{data.replay ? <SessionReplayView ref={replay} visible={facet === 'activity'}
+        onReturnToEvidence={returnToEvidence} sides={[{ side: 'a', profile: data.profile, client: data.client ?? undefined, replay: data.replay }]} />
+        : <InfoNotice title="Recorded activity unavailable">No replay was retained. The evidence and its limits remain inspectable.</InfoNotice>}</div>
+      </div>
     </> : null}
   </Page>;
 }

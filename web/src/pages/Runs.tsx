@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router';
 import { Check, ChevronRight, Circle, CircleAlert, Columns2, CornerDownRight, FilePenLine, ListChecks, Minus, Play, ShieldCheck } from 'lucide-react';
 import { ApiError, apiGet, apiPost } from '@/api/client';
-import type { ReviewTaskDecision, RunAdvanced, RunOptions, RunPreview, RunProfileOption, RunRequest, RunView } from '@/api/types';
+import type { ExecutionSelection, ReviewTaskDecision, RunAdvanced, RunOptions, RunPreview, RunProfileOption, RunRequest, RunView } from '@/api/types';
 import { NativeReviewRequest } from '@/components/NativeReviewRequest';
 import { StatusBadge } from '@/components/badges';
 import { Loading, LoadError, Page, PageTitle, useInfo } from '@/components/layout';
@@ -22,6 +22,11 @@ function saveDraft(request: RunRequest) { try { sessionStorage.setItem(DRAFT, JS
 
 function defaultRepository(repositories: RunOptions['repositories'], profiles: (RunProfileOption | undefined)[]) {
   return repositories.find(({ path }) => profiles.every(profile => profile?.boundRepositories?.includes(path) ?? true));
+}
+
+/** Autonomous runs replace the native permission mode, so an explicit conflicting choice rules them out. */
+function allowsAutonomous(client: RunProfileOption['client'], permissionMode?: string) {
+  return !permissionMode || !client || client === 'codex' || (client === 'copilot' && permissionMode === 'assisted');
 }
 
 function RunStages({ review = false }: { review?: boolean }) {
@@ -57,11 +62,12 @@ function RunForm() {
   const options = useResource(() => apiGet<RunOptions>('/api/runs/new'), 'run-options');
   const draft = loadDraft();
   const [task, setTask] = useState(draft?.task ?? '');
+  const [criteria, setCriteria] = useState(draft?.criteria ?? '');
   const [files, setFiles] = useState(() => draft?.fileRulesFormat === 'lines' ? draft.files : draft?.files.replaceAll(',', '\n') ?? '');
   const [fileRulesFormat, setFileRulesFormat] = useState<RunRequest['fileRulesFormat']>(() => draft ? draft.fileRulesFormat : 'lines');
   const [a, setA] = useState(draft?.a ? runProfileKey({ name: draft.a, client: draft.clients?.a }) : '');
   const [b, setB] = useState(draft?.b ? runProfileKey({ name: draft.b, client: draft.clients?.b }) : '');
-  const inherited = { reasoningEffort: draft?.advanced?.reasoningEffort || undefined };
+  const inherited: ExecutionSelection = { reasoningEffort: draft?.advanced?.reasoningEffort || undefined };
   const [execution, setExecution] = useState(draft?.execution ?? { a: inherited, b: inherited });
   const [repository, setRepository] = useState(draft?.repository ?? '');
   const repositoryEdited = useRef(false);
@@ -72,11 +78,12 @@ function RunForm() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [advanced, setAdvanced] = useState<RunAdvanced | null>(() => {
     if (!draft?.advanced) return null;
-    const { timeMinutes, outputMiB, program, setup, reasoningEffort, networkAccess, approvalsReviewer, autonomous } = draft.advanced;
-    return { timeMinutes, outputMiB, program, setup, reasoningEffort, networkAccess, approvalsReviewer, autonomous };
+    const { timeMinutes, outputMiB, program, setup, reasoningEffort, networkAccess, approvalsReviewer, autonomous, approvalsDefault, setupTimeoutMinutes, checkTimeoutMinutes } = draft.advanced;
+    return { timeMinutes, outputMiB, program, setup, reasoningEffort, networkAccess, approvalsReviewer,
+      autonomous: approvalsDefault ? undefined : autonomous, setupTimeoutMinutes, checkTimeoutMinutes };
   });
   const [taskError, setTaskError] = useState(false);
-  const ids = { task: useId(), files: useId(), repo: useId(), commit: useId(), taskError: useId(), advanced: useId(), repos: useId() };
+  const ids = { task: useId(), criteria: useId(), files: useId(), repo: useId(), commit: useId(), taskError: useId(), advanced: useId(), repos: useId() };
   const data = options.data;
   useEffect(() => {
     if (!data) return;
@@ -106,6 +113,10 @@ function RunForm() {
     b: { name: right?.name ?? b, client: right?.client, execution: execution.b },
   };
   const differences = runSetupDifferenceCount(setups);
+  const autonomousAvailable = allowsAutonomous(left?.client, execution.a.permissionMode) && allowsAutonomous(right?.client, execution.b.permissionMode);
+  // An untouched control follows the default; any explicit choice stays, including Profile default.
+  const approvalsDefault = !advanced?.approvalsReviewer && advanced?.autonomous === undefined;
+  const approvals = advanced?.approvalsReviewer ?? ((approvalsDefault ? autonomousAvailable : advanced?.autonomous) ? 'autonomous' : '');
   function changeRepository(path: string) {
     repositoryEdited.current = true;
     setRepository(path);
@@ -116,9 +127,9 @@ function RunForm() {
   }
   function currentDraft(): RunRequest {
     const clients = { a: left?.client, b: right?.client };
-    return { task, files, fileRulesFormat, a: left?.name ?? a, b: right?.name ?? b,
+    return { task, criteria, files, fileRulesFormat, a: left?.name ?? a, b: right?.name ?? b,
       ...(clients.a || clients.b ? { clients } : {}), repository: repository.trim(), commit, checks, execution,
-      ...(advanced ? { advanced } : {}) };
+      advanced: { ...(advanced ?? defaultAdvanced()), autonomous: approvals === 'autonomous', approvalsDefault } };
   }
   function submit(event: React.FormEvent) {
     event.preventDefault();
@@ -129,9 +140,12 @@ function RunForm() {
     navigate('/runs/new/review', { state: request });
   }
   const cap = data?.defaults;
+  function defaultAdvanced(): RunAdvanced {
+    return { timeMinutes: cap?.timeMinutes ?? 15, outputMiB: cap?.outputMiB ?? 8, program: '', setup: [] };
+  }
   function updateAdvanced(change: Partial<RunAdvanced> | ((settings: RunAdvanced) => Partial<RunAdvanced>)) {
     setAdvanced(old => {
-      const settings = old ?? { timeMinutes: cap?.timeMinutes ?? 15, outputMiB: cap?.outputMiB ?? 8, program: '', setup: [] };
+      const settings = old ?? defaultAdvanced();
       return { ...settings, ...(typeof change === 'function' ? change(settings) : change) };
     });
   }
@@ -152,7 +166,12 @@ function RunForm() {
                 <textarea id={ids.task} className="input" rows={2} value={task} onChange={event => { setTask(event.target.value); setTaskError(false); }}
                   aria-invalid={taskError || undefined} aria-describedby={`${ids.task}-hint${taskError ? ` ${ids.taskError}` : ''}`} />
                 {taskError ? <p id={ids.taskError} className="text-ui mt-1" style={{ color: 'var(--color-error)' }}>Describe the task both profiles should do.</p> : null}
-                <p id={`${ids.task}-hint`} className="hint mt-1">Sent unchanged to both profiles. Kept private; reports don’t include the text.</p>
+                <p id={`${ids.task}-hint`} className="hint mt-1">Both profiles get the same text. Kept private; reports don’t include it.</p>
+              </div>
+              <div>
+                <label htmlFor={ids.criteria} className="field-label">Acceptance criteria <span className="muted font-normal">(optional)</span></label>
+                <textarea id={ids.criteria} className="input" rows={2} value={criteria} aria-describedby={`${ids.criteria}-hint`} onChange={event => setCriteria(event.target.value)} />
+                <p id={`${ids.criteria}-hint`} className="hint mt-1">What a finished result must do. Added below the task; the next step shows the exact text both agents receive.</p>
               </div>
             <div className="run-source" role="group" aria-label="Source">
               <div className="run-source-fields">
@@ -202,13 +221,13 @@ function RunForm() {
                   <Button onClick={() => setChecks(list => list.filter((_, i) => i !== index))}>Remove</Button>
                 </div>
               ))}
-              {checks.length ? <p className="text-ui" style={{ color: 'var(--color-warning)' }}>Checks run in each profile’s copy after its task, as ordinary programs on this Mac, outside the Codex sandbox. Only add commands you trust.</p> : null}
+              {checks.length ? <p className="text-ui" style={{ color: 'var(--color-warning)' }}>Checks run in each profile’s copy after its task, as ordinary programs on this Mac, outside the model sandbox. Only add commands you trust.</p> : null}
             <div className="run-limits" role="group" aria-labelledby="advanced-heading">
               <h3 id="advanced-heading" className="text-body font-semibold">Run settings</h3>
               <div className="flex flex-wrap gap-x-6 gap-y-3 items-end">
                 <div className="flex-1 min-w-[180px]">
                   <label className="field-label" htmlFor={`${ids.advanced}-approvals`}>Approvals</label>
-                  <select id={`${ids.advanced}-approvals`} className="input" value={advanced?.autonomous ? 'autonomous' : advanced?.approvalsReviewer ?? ''}
+                  <select id={`${ids.advanced}-approvals`} className="input" value={approvals} aria-describedby={`${ids.advanced}-approvals-hint`}
                     onChange={event => {
                       const value = event.target.value;
                       updateAdvanced({ autonomous: value === 'autonomous', approvalsReviewer: value === 'user' || value === 'auto_review' ? value : undefined });
@@ -225,6 +244,10 @@ function RunForm() {
                   Allow network access
                 </label> : null}
               </div>
+              <p id={`${ids.advanced}-approvals-hint`} className="hint">{approvals === 'autonomous'
+                ? 'Agents work without asking you. Xenoflux never retries a blocked side or widens its permissions.'
+                : approvalsDefault ? 'A selected permission mode conflicts with autonomous execution, so each profile’s approval policy applies.'
+                  : 'A side may wait for your answer in Comparison progress.'}</p>
               {hasClaude ? <p id={`${ids.advanced}-network`} className="hint">Claude Code uses the selected profile’s network policy.</p> : null}
               <button type="button" className="btn btn-link self-start text-left" aria-expanded={settingsOpen} aria-controls={ids.advanced} onClick={() => setSettingsOpen(value => !value)}>
                 <ChevronRight size={14} aria-hidden="true" />{settingsOpen ? 'Hide advanced settings' : `${advanced?.timeMinutes ?? cap?.timeMinutes} min per run · ${advanced?.outputMiB ?? cap?.outputMiB ?? 8} MiB output · ${advanced?.setup.length ?? 0} setup commands`}
@@ -233,7 +256,10 @@ function RunForm() {
                 <div className="flex flex-wrap gap-3">
                   <div className="flex-1 min-w-[140px]"><label className="field-label" htmlFor={`${ids.advanced}-time`}>Time per run (minutes)</label><input id={`${ids.advanced}-time`} type="number" min="1" max="240" className="input" value={advanced?.timeMinutes ?? cap?.timeMinutes ?? 15} onChange={event => updateAdvanced({ timeMinutes: Number(event.target.value) })} /></div>
                   <div className="flex-1 min-w-[140px]"><label className="field-label" htmlFor={`${ids.advanced}-output`}>Output cap (MiB)</label><input id={`${ids.advanced}-output`} type="number" min="1" max="64" className="input" value={advanced?.outputMiB ?? cap?.outputMiB ?? 8} onChange={event => updateAdvanced({ outputMiB: Number(event.target.value) })} /></div>
+                  {([['setupTimeoutMinutes', 'Time per setup command (minutes)'], ['checkTimeoutMinutes', 'Time per check (minutes)']] as const).map(([key, label]) =>
+                    <div key={key} className="flex-1 min-w-[180px]"><label className="field-label" htmlFor={`${ids.advanced}-${key}`}>{label}</label><input id={`${ids.advanced}-${key}`} type="number" min="1" max="60" className="input" aria-describedby={`${ids.advanced}-timeouts`} value={advanced?.[key] ?? 1} onChange={event => updateAdvanced({ [key]: Number(event.target.value) })} /></div>)}
                 </div>
+                <p id={`${ids.advanced}-timeouts`} className="hint">Setup and checks also count toward the time per run.</p>
                 <div className="flex flex-wrap gap-3">
                   <div className="flex-1 min-w-[200px]"><label className="field-label" htmlFor={`${ids.advanced}-program`}>Codex program <span className="font-normal muted">(blank uses profile default)</span></label><input id={`${ids.advanced}-program`} placeholder={cap?.program || 'Profile default'} className="input font-mono" value={advanced?.program ?? ''} onChange={event => updateAdvanced({ program: event.target.value })} /></div>
                 </div>
@@ -314,7 +340,7 @@ export function RunReview() {
               <p id="ready" className="flex flex-wrap gap-2 items-center"><StatusBadge status="success">Ready to start</StatusBadge><span className="hint">Profiles, project and commit checked · nothing has started</span></p>
               <p className="flex flex-wrap items-center gap-2"><ProfileChip side="a" name={data.runs[0]!.profile} /><ProfileChip side="b" name={data.runs[1]!.profile} /><span className="text-ui">{data.summary}</span></p>
               {data.checks.length ? <p className="text-ui">{data.checks.length} {data.checks.length === 1 ? 'check runs' : 'checks run'} after each task.</p>
-                : <div className="run-verification-note"><p className="text-ui font-medium">No verification checks selected.</p><p className="hint">The report will say so. Finishing the task won’t show whether the change works.</p><Link to="/runs/new#checks-heading">Add a check</Link></div>}
+                : <div className="run-verification-note"><p className="text-ui font-medium">No verification checks selected.</p><p className="hint">The result will be unverified. Finishing the task won’t show whether the change works.</p><Link to="/runs/new#checks-heading">Add a check</Link></div>}
             </section>
           )}
           <div className="run-review-details">
@@ -322,6 +348,7 @@ export function RunReview() {
               <div className="panel-head run-paired-panel-head"><h2 id="d-task" className="run-paired-title"><FilePenLine size={16} aria-hidden="true" /> Task and pinned source</h2>
                 <Link to="/runs/new#task-heading" className="btn btn-link">Edit task and source</Link></div>
               <div className="run-preparation-section">
+                <p className="text-ui">Both agents receive exactly this text:</p>
                 <blockquote className="run-task-text text-ui m-0 whitespace-pre-wrap wrap-anywhere">{data.task}</blockquote>
                 {data.files ? <div className="text-ui"><p>Files it may change</p><p className="font-mono whitespace-pre-wrap wrap-anywhere">{data.files}</p></div> : null}
                 <DetailList id="d-where" title="Where each run starts" items={data.where} />
@@ -382,6 +409,9 @@ function DetailList({ id, title, items }: { id: string; title: string; items: st
     </section>
   );
 }
+
+// The recorded task can include acceptance criteria; the heading needs only its first line.
+const taskTitle = (task: string) => task.trim().split('\n', 1)[0]!;
 
 const END_STATUS: Record<RunView['state'], 'neutral' | 'warning' | 'error'> = {
   running: 'neutral', finished: 'neutral', 'finished-partial': 'neutral', cancelled: 'neutral', 'check-failed': 'error', 'time-limit': 'warning', interrupted: 'warning', 'cannot-tidy': 'warning', failed: 'error',
@@ -485,7 +515,7 @@ export function RunProgress() {
       {loading && !data ? <Loading label="Reading the run’s state…" /> : null}
       {data ? (
         <>
-          <PageTitle breadcrumb={[{ label: 'Activity', to: '/activity' }, { label: 'Comparison progress' }]} title={running ? `Running: ${data.task}` : data.task} subtitle={data.meta} />
+          <PageTitle breadcrumb={[{ label: 'Activity', to: '/activity' }, { label: 'Comparison progress' }]} title={running ? `Running: ${taskTitle(data.task)}` : taskTitle(data.task)} subtitle={data.meta} />
           {data.simulated ? <SimulatedNote>This run is simulated.</SimulatedNote> : null}
           <p className="sr-only" role="status" aria-live="polite">{announce}</p>
           <section className="run-progress flex flex-col gap-4" aria-labelledby="run-state">
@@ -517,6 +547,7 @@ export function RunProgress() {
                   {data.pendingRequests?.filter(request => request.side === column.side).map((request, index) =>
                     <NativeReviewRequest key={request.requestId} request={request} busy={busy || index !== 0} onRespond={response => respond(request.requestId, response)} />)}
                   {column.failure ? <ErrorPanel live={false} title={column.failure.includes("rate limit") ? "Native usage limit reached" : "Model task did not start"}>{column.failure}</ErrorPanel> : null}
+                  {column.completion?.length ? <p className="hint">{column.completion.join(' ')}</p> : null}
                   {!running ? <p className="hint">Retained step history · these steps are no longer live</p> : null}
                   <ol className="run-step-list text-ui">
                     {column.steps.map(step => (

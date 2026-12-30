@@ -1,4 +1,5 @@
 import { basename, isAbsolute, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { discoverAuditProfile, auditResourceAbsent } from './audit-discovery.js';
 import { auditNativeSession } from './audit-session.js';
@@ -281,7 +282,22 @@ export async function compareAuditSessions(store, left, right, control = {}, opt
   for (const side of [left, right]) if (!plain(side?.profile) || !UUID.test(side?.id ?? '')) throw new Error('Invalid native profile/session selection');
   compareAuditRuns({ turns: [] }, { turns: [] }, control);
   const [a, b] = await Promise.all([left, right].map(side => selectedRun(store, side.profile, side.id, options)));
-  return compareAuditRuns(a, b, control);
+  return compareImportedSessions(a, b, control);
+}
+
+export function compareImportedSessions(left, right, control = {}) {
+  function stableRun(run) {
+    const { nativeSessionId, fingerprint, projectionSha256, rawSourceSha256, readContext } = run.source ?? {};
+    const client = run.clientIdentity?.client ?? readContext?.client ?? 'codex';
+    const profile = readContext?.profileId ?? run.profile?.profileId;
+    if (!nativeSessionId || !(fingerprint || projectionSha256)) return run;
+    const id = 'session-' + createHash('sha256').update(JSON.stringify([
+      client, profile, nativeSessionId, fingerprint, projectionSha256, rawSourceSha256,
+    ])).digest('hex');
+    return { ...run, id, ...(run.nativeReference?.jobId === run.id
+      ? { nativeReference: { ...run.nativeReference, jobId: id } } : {}) };
+  }
+  return compareAuditRuns(stableRun(left), stableRun(right), control);
 }
 
 export async function auditCommand(store, params, flags, context = {}) {

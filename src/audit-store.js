@@ -85,6 +85,7 @@ function normalizeRun(run, { comparison = false } = {}) {
     const sourceBaseline = run.sourceWorkspace ?? run.source?.baseline ?? run.baseline ?? {};
     const patchContent = projectAuditWorkspacePatch(taskEnd.patchContent, {
       taskEndFingerprint: taskEnd.fingerprint, baselineFingerprint: taskEnd.baselineFingerprint, sourcePatchSha256: taskEnd.patchSha256,
+      captureComplete: taskEnd.captureComplete ?? null, timing: taskEnd.timing ?? null,
       ...(typeof (sourceBaseline.sourceCommit ?? sourceBaseline.commit) === 'string' ? { sourceBaselineCommit: sourceBaseline.sourceCommit ?? sourceBaseline.commit } : {}),
       ...(typeof (sourceBaseline.sourceTree ?? sourceBaseline.tree) === 'string' ? { sourceBaselineTree: sourceBaseline.sourceTree ?? sourceBaseline.tree } : {}),
     });
@@ -255,6 +256,7 @@ function prepareReplayExport(value, includeReplayContent) {
       const sourceBaseline = run.sourceWorkspace ?? run.source?.baseline ?? run.baseline ?? {};
       const patch = projectAuditWorkspacePatch(snapshot.patchContent, {
         taskEndFingerprint: snapshot.fingerprint, baselineFingerprint: snapshot.baselineFingerprint, sourcePatchSha256: snapshot.patchSha256,
+        captureComplete: snapshot.captureComplete ?? null, timing: snapshot.timing ?? null,
         ...(typeof (sourceBaseline.sourceCommit ?? sourceBaseline.commit) === 'string' ? { sourceBaselineCommit: sourceBaseline.sourceCommit ?? sourceBaseline.commit } : {}),
         ...(typeof (sourceBaseline.sourceTree ?? sourceBaseline.tree) === 'string' ? { sourceBaselineTree: sourceBaseline.sourceTree ?? sourceBaseline.tree } : {}),
       });

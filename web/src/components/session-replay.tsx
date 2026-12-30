@@ -1,3 +1,4 @@
+import { isSessionMessage } from '@/lib/session-message';
 import { useEffect, useId, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { ChevronRight, CircleDot, CornerDownRight, FileDiff, GitBranch, List, MessageSquare, MessagesSquare, Terminal, Wrench } from 'lucide-react';
 import { Message, MessageContent, MessageHeader } from '@/components/ui/message';
@@ -13,6 +14,8 @@ import { InfoNotice } from '@/components/notices';
 import { SideText } from '@/components/profile';
 import { deriveAgentSummaries } from '@/lib/replay-agent-summary';
 import type { AgentEvidence } from '@/lib/replay-agent-summary';
+import { useLocation } from 'react-router';
+import { SessionNote, errorEvent } from '@/components/session-insights';
 import { ReplayAgentPanel } from '@/components/replay-agent-panel';
 
 type Side = 'a' | 'b';
@@ -22,6 +25,39 @@ type ReplayLocation = { selectedKey: string; query: string; inspecting: boolean;
 type ClockSource = NonNullable<ReplayEvent['timestampSource']> | 'recorded';
 type ReplayClock = { source: ClockSource; origin: number; span: number | null };
 type ReplayPresentation = 'compact' | 'chat';
+// A report can be reloaded after the local comparison cache expires. A
+// position alone must never attach a private note to a different source.
+function useEventRecord(row?: Row | null) {
+  const identity = row ? JSON.stringify([row.side, row.session.id, row.event.id, row.event.kind, row.event.sourceLine, row.event.timestamp]) : '';
+  const [record, setRecord] = useState<{ identity: string; digest: string }>();
+  useEffect(() => {
+    if (!identity) return;
+    let live = true;
+    async function read() {
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(identity));
+      return [...new Uint8Array(digest)].map(n => n.toString(16).padStart(2, '0')).join('');
+    }
+    void read().then(digest => { if (live) setRecord({ identity, digest }); },
+      () => { if (live) setRecord({ identity, digest: '' }); });
+    return () => { live = false; };
+  }, [identity]);
+  return record?.identity === identity ? record.digest : undefined;
+}
+
+const milestones = ['Prompt', 'First tool', 'First change', 'Compaction', 'First error', 'Last reply'] as const;
+function milestoneRows(rows: Row[], source: ReplaySide) {
+  const roots = source.replay?.sessions.filter(session => session.parentId === null);
+  const main = roots?.length === 1 ? rows.filter(row => row.side === source.side && row.session === roots[0]) : [];
+  return [
+    main.find(row => isSessionMessage(row.event,'user')),
+    main.find(row => row.event.kind === 'tool-call'),
+    main.find(row => row.event.kind === 'file-change'),
+    main.find(row => row.event.kind === 'compaction'),
+    main.find(row => errorEvent(row.event)),
+    main.findLast(row => isSessionMessage(row.event,'assistant')),
+  ];
+}
+
 const NAVIGATION_LIMIT = 8;
 const clockLabels: Record<ClockSource, string> = {
   native: 'Native timestamps',
@@ -289,6 +325,12 @@ export function SessionReplayView({ sides, ref, visible = true, workspace, onRet
   workspace?: 'stacked'; onReturnToEvidence?: (origin: HTMLButtonElement) => void;
 }) {
   const single = sides.length === 1;
+  const location = useLocation();
+  const params = new URLSearchParams(location.search);
+  const pin = params.get('pin');
+  const expectedRecord = params.get('record');
+  const handledPin = useRef<string | null>(null);
+  const [milestoneMode, setMilestoneMode] = useState(false);
   const stacked = workspace === 'stacked';
   const labelled = useId();
   const profileLabel = (side: Side, profile: string) => single ? <span className="font-semibold wrap-anywhere">{profile}</span> : <SideText side={side}>{profile}</SideText>;
@@ -314,14 +356,18 @@ export function SessionReplayView({ sides, ref, visible = true, workspace, onRet
       return { side, profile, replay, session, event, key: `${side}:${session.id}:${event.id}`,
         elapsedMs: eventElapsed(event, clocks[side]) };
     })) ?? []), [sides, clocks]);
+  const moments = useMemo(() => sides.map(source => milestoneRows(all, source)), [all, sides]);
   const names = useMemo(() => ({ a: replayNames(sides[0].replay), b: replayNames(sides[1]?.replay ?? null) }), [sides]);
   const summaries = useMemo(() => ({ a: deriveAgentSummaries(sides[0].replay ?? { schemaVersion: 1, kind: 'session-replay', sessions: [] }), b: deriveAgentSummaries(sides[1]?.replay ?? { schemaVersion: 1, kind: 'session-replay', sessions: [] }) }), [sides]);
   const agentSummary = agentView ? summaries[agentView.side].get(agentView.sessionId) : null;
   const needle = query.trim().toLocaleLowerCase();
   const filtered = useMemo(() => all.filter(row => !needle || revealedSides[row.side]
-    || `${row.profile} ${row.session.id} ${names[row.side].get(row.session.id)} ${row.event.kind} ${row.event.label} ${row.event.body ?? ''}`.toLocaleLowerCase().includes(needle)), [all, needle, revealedSides, names]);
+    || `${row.profile} ${row.session.id} ${names[row.side].get(row.session.id)} ${row.event.kind} ${row.event.label} ${row.event.status ?? ''} ${row.event.timestamp ?? ''} ${row.event.body ?? ''}`.toLocaleLowerCase().includes(needle)), [all, needle, revealedSides, names]);
   const activeIndex = filtered.findIndex(row => row.key === selectedKey);
   const selected = all.find(row => row.key === selectedKey) ?? null;
+  const pinned = pin && /^\d+$/.test(pin) ? all[Number(pin)] : undefined;
+  const pinRecord = useEventRecord(pinned);
+  const selectedRecord = useEventRecord(inspecting ? selected : null);
   useEffect(() => {
     if (preserveSelection.current === selectedKey) { preserveSelection.current = null; return; }
     if (activeIndex < 0 && filtered[0]) { setSelectedKey(filtered[0].key); setSideSelections(current => ({ ...current, [filtered[0]!.side]: filtered[0]!.key })); }
@@ -384,6 +430,36 @@ export function SessionReplayView({ sides, ref, visible = true, workspace, onRet
     setSelectedKey(key);
     setSideSelections(current => ({ ...current, [side]: key }));
   }
+  function selectMilestone(index: number) {
+    const targets = moments.flatMap(list => list[index] ?? []);
+    const chosen = targets.find(row => row.side === selected?.side) ?? targets[0];
+    if (!chosen) return;
+    setAgentView(null);
+    setAgentOrigin(null);
+    setReportOrigin(null);
+    mapTrigger.current = null;
+    setSelectedKey(chosen.key);
+    setSideSelections({ a: moments[0]?.[index]?.key ?? '', b: moments[1]?.[index]?.key ?? '' });
+    for (const row of targets) {
+      if (!visibleKeys.has(row.key)) setRevealedSides(current => ({ ...current, [row.side]: true }));
+      showInConversation(row.key);
+    }
+  }
+
+  useEffect(() => {
+    if (!visible || !pin) { handledPin.current = null; return; }
+    const row = pinned;
+    if (!row || !pinRecord || pinRecord !== expectedRecord || handledPin.current === location.key) return;
+    handledPin.current = location.key;
+    if (!visibleKeys.has(row.key)) setRevealedSides(current => ({ ...current, [row.side]: true }));
+    focusInspectorOnOpen.current = true;
+    select(row.event, row.session, row.side, true);
+    focusEvent(row.key, true);
+  }, [pinned, expectedRecord, pinRecord, location.key, pin, visible]);
+
+  const pinId = selected && selectedRecord ? 'event:' + location.pathname + (single ? '?section=activity&' : '?')
+    + `pin=${all.indexOf(selected)}&record=${selectedRecord}` + (single ? '' : '#report-activity') : null;
+
   function openAgent(sessionId: string, side: Side, trigger: HTMLButtonElement) {
     mapTrigger.current = null;
     setReportOrigin(null);
@@ -546,20 +622,28 @@ export function SessionReplayView({ sides, ref, visible = true, workspace, onRet
       <div className="flex flex-col gap-2">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 id={`${labelled}-title`} className="text-heading">Session replay</h2>
-          {stacked && all.length ? <div className="flex flex-wrap gap-3">
+          {all.length ? <div className="flex flex-wrap gap-3 min-w-0">
             <div className="replay-options" role="group" aria-label="Session replay view">
               <Button variant="ghost-link" aria-pressed={presentation === 'compact'} onClick={() => setReplayPresentation('compact')}><List data-icon="inline-start" />Compact</Button>
               <Button variant="ghost-link" aria-pressed={presentation === 'chat'} onClick={() => setReplayPresentation('chat')}><MessagesSquare data-icon="inline-start" />Chat</Button>
             </div>
-            <div className="replay-options" role="group" aria-label="Event map scale">
-              <Button variant="ghost-link" aria-pressed={!eventOrder} onClick={() => setEventOrder(false)}>Elapsed time</Button>
-              <Button variant="ghost-link" aria-pressed={eventOrder} onClick={() => setEventOrder(true)}>Event order</Button>
+            <div className="replay-options flex-wrap" role="group" aria-label="Event map scale">
+              <Button variant="ghost-link" aria-pressed={!milestoneMode && !eventOrder} onClick={() => { setMilestoneMode(false); setEventOrder(false); }}>Elapsed time</Button>
+              <Button variant="ghost-link" aria-pressed={!milestoneMode && eventOrder} onClick={() => { setMilestoneMode(false); setEventOrder(true); }}>Event order</Button>
+              <Button variant="ghost-link" aria-pressed={milestoneMode} onClick={() => {
+                setMilestoneMode(true);
+                const match = milestones.findIndex((_, i) => moments.some(list => list[i]?.key === selectedKey));
+                selectMilestone(match < 0 ? milestones.findIndex((_, i) => moments.some(list => list[i])) : match);
+              }}>Milestones</Button>
             </div>
           </div> : null}
         </div>
-        {eventOrder ? <p className="hint">Dotted lanes show the recorded order of each session’s events.</p>
+        {milestoneMode ? <p className="hint">Jump to the same kind of event in each main session. A missing milestone means the replay has no match. The events may have happened at different times.</p>
+          : eventOrder ? <p className="hint">Dotted lanes show the recorded order of each session’s events.</p>
           : clocks.a || clocks.b ? <p className="hint">Timed lanes start at each root session’s first timestamp.{sharedScale ? ' The shared scale compares elapsed durations.' : ''}</p> : null}
       </div>
+      {pin && (!pinned || (pinRecord !== undefined && pinRecord !== expectedRecord)) ?
+        <InfoNotice title="Saved event unavailable">The current replay does not match the saved reference. Select an event to inspect this recording.</InfoNotice> : null}
       {sides.some(side => !side.replay) ? <InfoNotice title="Replay is only partly available">
         <p>{sides.map(side => `${side.profile}: ${side.replay ? 'native replay available' : 'native history unavailable'}`).join(' · ')}</p>
       </InfoNotice> : null}
@@ -570,6 +654,33 @@ export function SessionReplayView({ sides, ref, visible = true, workspace, onRet
         ]) ?? [])}</ul>
       </InfoNotice></details> : null}
       {!stacked ? <p className="hint">Select an agent name for its assignment, result and parent follow-up. Dots open individual events; the conversations below show every recorded event.</p> : null}
+      {milestoneMode ? <div className="panel flex flex-col gap-3" role="group" aria-label="Replay milestones">
+        <div className="flex flex-wrap gap-2">
+          {milestones.map((name, i) => <Button key={name} disabled={!moments.some(list => list[i])}
+            aria-pressed={moments.some(list => list[i]?.key === selectedKey)} onClick={() => selectMilestone(i)}>{name}</Button>)}
+        </div>
+        <div className={single ? '' : 'report-sides'} aria-live="polite">
+          {sides.map(({ side, profile }, i) => {
+            const row = all.find(item => item.key === sideSelections[side]);
+            const missing = milestones.filter((_, n) => !moments[i]?.[n]);
+            return <section key={side} className="min-w-0 flex flex-col gap-2 wrap-anywhere">
+              {profileLabel(side, profile)}
+              {row ? <>
+                <p className="text-ui">{eventLabel(row.event)} · {clock(row.event.timestamp) ?? 'Time not recorded'}</p>
+                <p className="text-ui whitespace-pre-wrap">{row.event.bodyStatus === 'included' && row.event.body
+                  ? row.event.body.slice(0, 240) + (row.event.body.length > 240 ? '…' : '') : statusText(row.event)}</p>
+                <Button className="self-start" onClick={event => {
+                  select(row.event, row.session, side, true);
+                  mapTrigger.current = event.currentTarget;
+                  if (inspecting) document.getElementById(`${labelled}-inspector-title`)?.focus();
+                  else focusInspectorOnOpen.current = true;
+                }}>Inspect {single ? 'milestone' : side.toUpperCase()}</Button>
+              </> : <p className="hint">No matching event selected.</p>}
+              {missing.length ? <p className="hint">Unavailable · {missing.join(', ')}</p> : null}
+            </section>;
+          })}
+        </div>
+      </div> : <>
       {all.length ? <p className="hint">Use arrow keys to move through each timeline. Press Enter to inspect the focused event.</p> : null}
       <div className={single || stacked ? "flex flex-col gap-3" : "report-sides"} role="group" aria-label="Session timelines">
         {sides.map(({ side, profile, replay }) => {
@@ -649,6 +760,7 @@ export function SessionReplayView({ sides, ref, visible = true, workspace, onRet
           </section>;
         })}
       </div>
+      </>}
       {all.length ? <div className="flex flex-col gap-3">
         <section className="flex flex-col gap-3" aria-labelledby={`${labelled}-tree-title`}>
           <h3 id={`${labelled}-tree-title`} className="text-body font-semibold">Recorded conversations</h3>
@@ -723,6 +835,8 @@ export function SessionReplayView({ sides, ref, visible = true, workspace, onRet
               if (!visibleKeys.has(selected.key)) setRevealedSides(current => ({ ...current, [selected.side]: true }));
               focusEvent(selected.key);
             }}>Show in conversation</Button>
+            {pinId ? <SessionNote key={pinId} id={pinId} event /> : selectedRecord === '' ?
+              <p className="hint">This browser cannot identify this event for notes or bookmarks.</p> : null}
             {selected.event.bodyStatus !== 'included' || !selected.event.body ? <p className="hint">{statusText(selected.event)}</p> : null}
             {selected.event.contentOmitted ? <p className="hint" role="note">Some recorded content was omitted for privacy; hidden content is not available in this replay.</p> : null}
             {selected.event.body && (selected.event.kind === 'tool-call' || selected.event.kind === 'tool-result') ? <h3 className="text-ui font-semibold">{selected.event.kind === 'tool-call' ? 'Tool input' : 'Tool result'}</h3> : null}

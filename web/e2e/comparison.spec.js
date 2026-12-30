@@ -1,4 +1,4 @@
-import { readFile, readdir, rm } from 'node:fs/promises';
+import { readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { test, expect } from './fixtures.js';
 
@@ -132,6 +132,12 @@ test('export report files and reopen JSON after source histories are removed', a
   await page.getByRole('link', { name: 'Export report' }).first().click();
   await page.getByRole('button', { name: 'Export', exact: true }).click();
   await expect(page.getByRole('status').filter({ hasText: 'Both files are in the folder above' })).toBeVisible();
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download interactive HTML' }).click();
+  const summary = await readFile(await (await download).path(), 'utf8');
+  expect(summary).toContain('Content-Security-Policy');
+  expect(summary).toContain('<details');
+  expect(summary).not.toMatch(/<script|strict-review|Fix the date test|\/Users\//i);
   const folder = (await page.locator('aside p.font-mono').innerText()).replace(/^~(?=\/|$)/, homedir());
   const files = await readdir(folder);
   const mdName = files.find(name => name.endsWith('.md'));
@@ -263,4 +269,37 @@ test('find and carry an older session beyond the latest hundred into comparison'
   await expect(page.getByText('Same task not shown:', { exact: false })).toBeVisible();
   await expect(page.locator('p').filter({ hasText: 'The records don’t show whether both sessions got the same task.' })).toBeVisible();
   await expect(page.getByText('Rare older task', { exact: true })).toBeVisible();
+});
+
+test('offline messages require both a content export and the separate excerpt download', async ({ app, page }) => {
+  const path = app.rollouts[0];
+  const rows = (await readFile(path, 'utf8')).trim().split('\n').map(JSON.parse);
+  const message = (role, text, timestamp) => ({
+    type: 'response_item', timestamp, payload: { type: 'message', role, turn_id: rows[1].payload.turn_id,
+      content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }] },
+  });
+  rows.splice(3, 0, message('user', app.privacyMarkers.prompt, '2026-10-15T08:00:01.200Z'));
+  rows.splice(-1, 0, message('assistant', 'Example reply <script>alert(1)</script>', '2026-10-15T08:00:08.000Z'));
+  await writeFile(path, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+  await choosePair(page);
+  await page.getByRole('button', { name: 'Compare sessions', exact: true }).click();
+  await page.getByRole('link', { name: 'Export report', exact: true }).first().click();
+  await page.getByRole('checkbox', { name: /^Include recorded messages and tool content/ }).check();
+  await page.getByRole('button', { name: 'Export', exact: true }).click();
+  async function html(name) {
+    const downloaded = page.waitForEvent('download');
+    await page.getByRole('button', { name, exact: true }).click();
+    return readFile(await (await downloaded).path(), 'utf8');
+  }
+  const metadata = await html('Download interactive HTML');
+  expect(metadata).not.toContain(app.privacyMarkers.prompt);
+  expect(metadata).not.toContain('Example reply');
+  expect(metadata).toContain('Codex CLI');
+  expect(metadata).toContain('Codex Desktop');
+  const withMessages = await html('Download HTML with message excerpts');
+  expect(withMessages).toContain(app.privacyMarkers.prompt);
+  expect(withMessages).toContain('Example reply &lt;script&gt;alert(1)&lt;/script&gt;');
+  expect(withMessages).not.toContain('<script>');
+  expect(withMessages).not.toContain(app.privacyMarkers.output);
+  expect(withMessages).not.toContain(app.privacyMarkers.credential);
 });

@@ -547,7 +547,7 @@ export async function runAuditExperiment(store, input, context = {}) {
           throw Object.assign(new Error(code === 'timeout' ? 'Experiment timed out during setup.' : code === 'cancelled' ? 'Experiment was cancelled during setup.' : 'Setup command failed.'), { code });
         }
         const initial = await deps.snapshotWorkspace({ directory: workspace.directory, owner: workspaceOwner,
-          outputDirectory: dirs.artifacts, label: 'before-task' });
+          outputDirectory: dirs.artifacts, label: 'before-task', retainTrackedTree: true });
         initialSnapshot = initial;
         runResult.artifacts.push({ kind: 'workspace-snapshot', label: initial.label, fingerprint: initial.fingerprint,
           status: initial.status, files: initial.files.length, patchPath: initial.patchPath, metadataPath: initial.metadataPath });
@@ -600,8 +600,8 @@ export async function runAuditExperiment(store, input, context = {}) {
             // Capture calls this only after owned process-group shutdown, before
             // checks. Missing native child evidence still makes the boundary partial.
             const snapshot = await deps.snapshotWorkspace({ directory: workspace.directory, owner: workspaceOwner,
-              outputDirectory: dirs.artifacts, label: 'task-end', retainPatchContent: true,
-              sourceBaselineCommit: workspace.sourceCommit, sourceBaselineTree: workspace.sourceTree,
+              outputDirectory: dirs.artifacts, label: 'task-end', postSetupSnapshot: initialSnapshot,
+              verifiedTaskEnd: evidence?.complete === true,
               baselineFingerprint: initialSnapshot?.fingerprint });
             if (!capturing) return;
             taskEndSnapshot = snapshot;
@@ -662,8 +662,7 @@ export async function runAuditExperiment(store, input, context = {}) {
         runResult.coverage = { ...(runResult.normalized.coverage ?? {}), ...runResult.coverage };
         if (!taskEndSnapshot && !taskProcessUnsafe) {
           const snapshot = await deps.snapshotWorkspace({ directory: workspace.directory, owner: workspaceOwner,
-            outputDirectory: dirs.artifacts, label: 'task-end-fallback', retainPatchContent: true,
-            sourceBaselineCommit: workspace.sourceCommit, sourceBaselineTree: workspace.sourceTree,
+            outputDirectory: dirs.artifacts, label: 'task-end-fallback', postSetupSnapshot: initialSnapshot,
             baselineFingerprint: initialSnapshot?.fingerprint });
           taskEndSnapshot = snapshot;
           const changeCount = compareAuditWorkspaceDelta(initialSnapshot, snapshot);
@@ -685,6 +684,10 @@ export async function runAuditExperiment(store, input, context = {}) {
             captureComplete: false, timing: 'after-process-fallback' });
         }
         const processResult = captured?.process;
+        runResult.execution = { status: processResult?.status ?? 'unknown', exitCode: processResult?.exitCode ?? null,
+          elapsedMs: processResult?.elapsedMs ?? runResult.metrics.captureMs,
+          ...(typeof processResult?.shutdown?.groupTerminated === 'boolean'
+            ? { processGroupStopped: processResult.shutdown.groupTerminated } : {}) };
         if (taskProcessUnsafe || processResult?.shutdown?.groupTerminated === false || processResult?.status === 'shutdown-failed') {
           prepared.recoveryRequired = true; runResult.status = 'recovery-required'; runResult.phase = 'process-shutdown';
           runResult.recovery = { process: processResult.processIdentity ?? null, pid: processResult.pid ?? null, host: hostname(),
@@ -725,8 +728,6 @@ export async function runAuditExperiment(store, input, context = {}) {
           ? 'passed' : 'failed';
         runResult.task = { status: taskStatus, processStatus: captured?.process?.status ?? 'unknown',
           exitCode: captured?.process?.exitCode ?? null, nativeTurnStatus: runResult.normalized.outcome?.nativeTurnStatus ?? null, nativeThreadId: runResult.normalized.source?.threadId ?? null };
-        runResult.execution = { status: captured?.process?.status ?? 'unknown', exitCode: captured?.process?.exitCode ?? null,
-          elapsedMs: captured?.process?.elapsedMs ?? runResult.metrics.captureMs };
         const processStatus = captured?.process?.status;
         if (processStatus === 'timeout' || controller.signal.reason === 'experiment-timeout')
           throw Object.assign(new Error(SAFE_ERROR_TEXT.timeout), { code: 'timeout' });
@@ -858,6 +859,9 @@ export async function runAuditExperiment(store, input, context = {}) {
         const failed = error.code === 'timeout' || controller.signal.reason === 'experiment-timeout' ? 'timeout'
           : error.code === 'cancelled' || controller.signal.aborted ? 'cancelled' : 'failed';
         runResult.status = failed; runResult.phase = error.code ?? 'execution'; runResult.error = { code: error.code ?? errorCode(error), message: errorText(error) };
+        // A stopped submission can still have completed individual assistant
+        // steps. Retain the adapter's submission result through finalization.
+        if (runResult.task) runResult.outcome ??= { ...runResult.normalized.outcome, task: runResult.task };
         runResult.timestamps.completedAt = now(); runResult.metrics.totalMs = duration(phaseStart);
         failures.push({ profile: profile.profileName, code: runResult.error.code, message: runResult.error.message });
         let persistedWorkspace = null;

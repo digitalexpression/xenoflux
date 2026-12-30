@@ -1,6 +1,7 @@
 // The engine-backed provider for the local app. Each method reuses existing
 // discovery, history, comparison, export and copy code and returns the view
 // models in web/src/api/types.ts. Task execution requires a reviewed run token.
+import { codexSessionRow, listedSessionRow, sessionKeys, sessionPreview } from './ui-session-rows.js';
 import { createProfileDiscovery } from './profile-discovery.js';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -8,7 +9,7 @@ import { lstat, mkdir, mkdtemp, readFile, realpath, rename, rm, rmdir, writeFile
 import { homedir, hostname, tmpdir, userInfo } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { compareAuditProfiles, compareAuditSessions } from './audit.js';
+import { compareAuditProfiles, compareAuditSessions, compareImportedSessions } from './audit.js';
 import { discoverAuditProfile, resolveAuditProfile } from './audit-discovery.js';
 import { auditSelectionOptions } from './audit-selection.js';
 import { canonicalAuditChecks } from './audit-explanation.js';
@@ -41,6 +42,7 @@ import { nativePath } from './node-runtime.js';
 import { UiError } from './ui-server.js';
 import { createUiRuns } from './ui-runs.js';
 import { createUiReviewTasks } from './ui-review-tasks.js';
+import { createUiDecisions } from './ui-decisions.js';
 import { createUiCatalog } from './ui-catalog.js';
 import { createStockDesktopApps } from './stock-desktop-apps.js';
 import { createManagedDesktop } from './managed-desktop.js';
@@ -79,19 +81,6 @@ const accountCheckFeedback = (name, result) => result.state === 'signed-in'
   : { status: 'neutral', message: `${name}: Sign in required.` };
 const tilde = path => path?.startsWith(homedir()) ? `~${path.slice(homedir().length)}` : path;
 const profileArg = id => id === 'default' ? 'Default' : id;
-
-function when(seconds) {
-  const date = new Date(seconds * 1000);
-  if (!Number.isFinite(date.getTime())) return 'date not recorded';
-  const now = new Date(), sameDay = date.toDateString() === now.toDateString();
-  const yesterday = new Date(now.getTime() - 86400000).toDateString() === date.toDateString();
-  const time = date.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
-  if (sameDay) return `today ${time}`;
-  if (yesterday) return `yesterday ${time}`;
-  return date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(date.getFullYear() !== now.getFullYear() ? { year: 'numeric' } : {}) });
-}
-
-const CLIENT_TEXT = { cli: 'Codex CLI', desktop: 'Codex Desktop', unknown: 'client not recorded' };
 
 function replayCitationTopics(topics, subject, ref, subjectScope) {
   const rows = { a: subject?.left, b: subject?.right };
@@ -211,7 +200,7 @@ function profileCopyRuntime() {
 export function createEngineProvider({ store, version = 'unknown', reportsRoot = join(homedir(), 'Xenoflux reports'), defaultUserHome = homedir(),
   observeClients = observeProfileClients, desktopSurface = createCodexDesktopSurface(store), stockApps = createStockDesktopApps(), clientOps = defaultClientOps(store, desktopSurface), copyRuntime = profileCopyRuntime,
   resolveClient = signal => nativeClient(store, {}, signal), profilesBase = join(dirname(store.directory), 'profiles'), lockOptions = {}, runContext = {}, reviewContext = {}, catalogContext = {}, copilotImportContext = {}, accountContext = {}, maxActiveJobs = 8, discoveryContext = {}, managedDesktop, recoveryContext = {},
-  profileWatchIntervalMs = 5000 }) {
+  profileWatchIntervalMs = 5000, copilotRuntime = createCopilotRuntime() }) {
   managedDesktop ??= createManagedDesktop(store, { stockApps, lockOptions });
   if (!Number.isSafeInteger(maxActiveJobs) || maxActiveJobs < 1) throw new Error('Invalid active job capacity');
   const admitted = new Set();
@@ -267,9 +256,10 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
     }
   }
   const closeCliAction = runId => ({ id: 'close-terminal', label: 'Close CLI', runId });
+  const orbitKeys = sessionKeys(), listedRows = new Map();
+  const previewReads = new Map();
   const sessionSelections = { codex: new Map(), 'claude-code': new Map(), copilot: new Map() };
   const claudeSelections = sessionSelections['claude-code'], copilotSelections = sessionSelections.copilot;
-  const copilotRuntime = createCopilotRuntime();
   const codexAccounts = createCodexProfileAccounts(store, { defaultUserHome, lockOptions,
     terminalEnvironment: runContext.terminalEnvironment ?? process.env, probe: accountContext.probeCodexAccount });
   const nativeProfiles = managedNativeProfiles({ terminalEnvironment: runContext.terminalEnvironment ?? process.env,
@@ -358,7 +348,10 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
   }
 
   async function importListedSession(client, token, directory, directories) {
-    const bound = sessionSelections[client].get(token);
+    return importBoundSession(client, sessionSelections[client].get(token), directory, directories);
+  }
+
+  async function importBoundSession(client, bound, directory, directories) {
     if (!bound || bound.expiresAt < Date.now()) throw new Error('The selected session expired.');
     if (client === 'codex') {
       const { profileId, id } = bound.selection;
@@ -436,12 +429,14 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
     return profiles;
   }
   const runs = createUiRuns({ store, defaultUserHome, context: { lockOptions, validateSelection, nativeExecutionOptions, ...runContext }, admission });
+  const decisions = createUiDecisions(store);
   const reviewTasks = createUiReviewTasks({ store, defaultUserHome, context: { validateSelection, nativeExecutionOptions, ...reviewContext }, admission,
-    resolveComparison: async ref => {
+    resolveComparison: async (ref, { implementation } = {}) => {
       // A Start rechecks current session evidence, not a previously cached view.
       if (ref.startsWith('s.') || ref.startsWith('p.')) cache.delete(ref);
       const source = await comparisonFor(ref);
       return { value: source.value, title: await titleFor(ref, source.selection, source.saved) ?? 'Task comparison',
+        ...(implementation && source.execution ? { taskText: await runs.reviewTaskText(source.execution) } : {}),
         comparisonFingerprint: source.comparisonFingerprint };
     } });
   const cache = new Map();          // ref → comparison value (bounded)
@@ -509,34 +504,81 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
     return { homes, data, defaultHome };
   }
 
-  async function sessionRows({ query, profile, client } = {}) {
+  async function sessionRows({ query, profile, client, groupPrompt } = {}) {
     const needle = typeof query === 'string' && query.trim() ? query.trim().slice(0, 200) : undefined;
     const lists = [];
-    if (!profile || profile === 'Default') lists.push(listHistory(store, { profile: 'Default', query: needle, limit: 100, defaultUserHome, client }).catch(error => ({ entries: [], homes: [{ profileName: 'Default', status: 'unavailable', reason: error.message }] })));
-    if (!profile) lists.push(listHistory(store, { query: needle, limit: 100, defaultUserHome, client }));
-    else if (profile !== 'Default') lists.push(listHistory(store, { profile, query: needle, limit: 100, defaultUserHome, client }));
+    if (!profile || profile === 'Default') lists.push(listHistory(store, { profile: 'Default', query: needle, limit: 100, defaultUserHome, client, groupPrompt }).catch(error => ({ entries: [], homes: [{ profileName: 'Default', status: 'unavailable', reason: error.message }] })));
+    if (!profile) lists.push(listHistory(store, { query: needle, limit: 100, defaultUserHome, client, groupPrompt }));
+    else if (profile !== 'Default') lists.push(listHistory(store, { profile, query: needle, limit: 100, defaultUserHome, client, groupPrompt }));
     const results = await Promise.all(lists);
     const candidates = results.flatMap(result => result.entries).sort((x, y) => y.updatedAt - x.updatedAt || y.createdAt - x.createdAt || x.profileId.localeCompare(y.profileId) || x.id.localeCompare(y.id));
     const entries = candidates.slice(0, 100);
     const homes = results.flatMap(result => result.homes);
-    const rows = await Promise.all(entries.map(async entry => {
-      const client = await recordedHistoryClient(entry.rolloutPath, entry.indexSource);
-      return { key: `${entry.profileId}:${entry.id}`, title: entry.title || 'Untitled task', profile: entry.profileName, client, clientText: CLIENT_TEXT[client],
-        project: basename(entry.cwd) || entry.cwd, recordedAt: when(entry.updatedAt), turns: entry.archived ? 'archived' : '', history: 'unknown', historyText: 'Checked when compared',
-        updatedAt: entry.updatedAt };
-    }));
+    const rows = await Promise.all(entries.map(codexSessionRow));
     return { rows, homes, truncated: candidates.length > 100 || results.some(result => result.truncated) };
   }
 
-  /** One session's row, looked up within its own profile's history. */
+  function listedRow(key) {
+    if (typeof key !== 'string' || !key.startsWith('listed.')) return null;
+    if (!/^listed\.[\w-]{43}$/.test(key))
+      throw new UiError(400, 'Choose a session from a profile list.', 'invalid-session-selection');
+    const listed = listedRows.get(key);
+    const bound = listed && sessionSelections[listed.client].get(listed.token);
+    if (!bound || bound.expiresAt < Date.now()) {
+      listedRows.delete(key);
+      throw new UiError(410, 'This session selection expired. List sessions again in the original profile.', 'session-selection-expired');
+    }
+    return listed;
+  }
+
   async function rowFor(key) {
+    const listed = listedRow(key);
+    if (listed) return listed.row;
     const { profile, id } = parseKey(key);
-    const found = await findHistory(store, profile, id, { defaultUserHome }).catch(() => null);
-    const entry = found?.entry;
-    if (!entry) return null;
-    const client = await recordedHistoryClient(entry.rolloutPath, entry.indexSource);
-    return { key, title: entry.title || 'Untitled task', profile: entry.profileName, client, clientText: CLIENT_TEXT[client],
-      project: basename(entry.cwd) || entry.cwd, recordedAt: when(entry.updatedAt), turns: entry.archived ? 'archived' : '', history: 'unknown', historyText: 'Checked when compared' };
+    const found = await findHistory(store, profile, id, { defaultUserHome, groupPrompt: orbitKeys.groupPrompt }).catch(() => null);
+    return found?.entry ? codexSessionRow(found.entry) : null;
+  }
+
+  async function importSide(side, directory, directories) {
+    if (!side.key) return importListedSession(side.client, side.token, directory, directories);
+    // A regular Codex index key can share an import with a listed native
+    // session. Pin it to the same file identity checks as a list token.
+    const { profile, id } = parseKey(side.key);
+    const { entry } = await findHistory(store, profile, id, { defaultUserHome });
+    const selection = await codexSessionIdentity(entry);
+    if (!selection) throw new Error('The selected Codex history source is unavailable.');
+    return importBoundSession('codex', { selection, expiresAt: Date.now() + 20 * 60_000 }, directory, directories);
+  }
+
+  async function compareListedPair(left, right, control, title = 'Imported native sessions') {
+    const operation = (async () => {
+      const id = randomUUID(), directories = [];
+      await admission.acquire(id);
+      try {
+        const parent = join(store.directory, 'ui-imports');
+        await privateDirectory(store.directory, true);
+        await privateDirectory(parent, true);
+        const a = await importSide(left, join(parent, randomUUID()), directories);
+        const b = await importSide(right, join(parent, randomUUID()), directories);
+        const value = compareImportedSessions(a, b, control);
+        return register(value, { title, savedAt: null, path: null });
+      } catch {
+        for (const artifact of directories) {
+          const current = await lstat(artifact.directory).catch(() => null);
+          if (current?.dev === artifact.dev && current.ino === artifact.ino)
+            await rm(artifact.directory, { recursive: true, force: true });
+        }
+        throw new UiError(422, 'A selected session or its profile context is no longer available. List sessions again in the original profile.', 'session-selection-unavailable');
+      } finally { admission.release(id); }
+    })();
+    activeImports.add(operation);
+    try { return await operation; }
+    finally { activeImports.delete(operation); }
+  }
+
+  function selectionControl(selection) {
+    return auditSelectionOptions({ ...(selection.t ? { taskAssociation: { status: 'user-declared', taskId: selection.t } } : {}),
+      ...(selection.v?.length ? { declaredVariables: selection.v } : {}) });
   }
 
   function parseKey(key) {
@@ -551,7 +593,12 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
       const frozen = await reviewTasks.frozenComparison(ref.slice(2));
       return { value: frozen.value, saved: frozen, comparisonFingerprint: frozen.comparisonFingerprint };
     }
-    if (ref.startsWith('e.')) return { value: await runs.comparison(ref.slice(2)), execution: ref.slice(2) };
+    if (ref.startsWith('e.')) {
+      const execution = ref.slice(2);
+      const value = await runs.comparison(execution);
+      if ([value.left, value.right].every(run => run?.status === 'not-started')) value.comparisonId = execution;
+      return { value, execution };
+    }
     if (cache.has(ref)) return { value: cache.get(ref), selection: privateSelections.get(ref) ?? decodeRef(ref.slice(2)) };
     if (ref.startsWith('f.')) {
       const saved = opened.get(ref);
@@ -561,8 +608,7 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
     const selection = ref.startsWith('p.') ? privateSelections.get(ref) : ref.startsWith('s.') ? decodeRef(ref.slice(2)) : null;
     if (ref.startsWith('p.') && !selection) throw new UiError(410, 'This private comparison link has expired. Reopen the exported report to continue.', 'expired-ref');
     if (!selection?.l || !selection?.r) throw new UiError(404, 'This report link isn’t valid. Choose the sessions again.', 'report-missing');
-    const control = auditSelectionOptions({ ...(selection.t ? { taskAssociation: { status: 'user-declared', taskId: selection.t } } : {}),
-      ...(selection.v?.length ? { declaredVariables: selection.v } : {}) });
+    const control = selectionControl(selection);
     let value;
     try { value = await compareAuditSessions(store, parseKey(selection.l), parseKey(selection.r), control, { defaultUserHome, includeReplay: true }); }
     catch (error) { throw new UiError(422, `Couldn’t compare these sessions: ${error.message}`, 'compare-failed'); }
@@ -886,7 +932,7 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
     respondReviewTask: reviewTasks.respondReviewTask,
     async close() {
       closing = true;
-      const results = await Promise.allSettled([runs.close(), reviewTasks.close(), catalogs.close(), signins.close(), codexAccounts.close(), stopProfileWatch?.(), refreshingProfiles, Promise.allSettled([...activeImports])]);
+      const results = await Promise.allSettled([runs.close(), reviewTasks.close(), catalogs.close(), signins.close(), codexAccounts.close(), stopProfileWatch?.(), refreshingProfiles, Promise.allSettled([...activeImports, ...previewReads.values()])]);
       const failures = results.filter(result => result.status === 'rejected').map(result => result.reason);
       if (failures.length) throw new AggregateError(failures, failures.map(error => error.message).join('\n'));
     },
@@ -1076,21 +1122,68 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
         notes: ['Named Codex profiles share one sign-in between CLI and Desktop. Sign in from either client, then open the other.'] };
     },
 
-    async sessions({ query, profile, client }) {
-      const { rows, homes, truncated } = await sessionRows({ query, profile: plain(profile) ? profile : undefined, client: client || undefined });
-      const unreadable = homes.filter(home => home.status !== 'ready');
+    async sessions({ query, profile, client, vendor = 'codex' } = {}) {
       const { data, defaultHome } = await profileRecords();
+      const sources = [...PROFILE_CLIENTS.map(vendor => ({ vendor, profile: 'Default' })),
+        ...data.profiles.map(p => ({ vendor: p.client ?? 'codex', profile: p.name }))];
+      if (vendor !== 'codex') {
+        if (!PROFILE_CLIENTS.includes(vendor) || !plain(profile) || !sources.some(source => source.vendor === vendor && source.profile === profile))
+          throw new UiError(400, 'Choose a session source and profile from the list.', 'invalid-session-selection');
+        // Only an explicit vendor + profile list request reaches a native reader.
+        const options = { profile, limit: 100 };
+        const list = await (vendor === 'claude-code' ? provider.claudeSessions(options) : provider.copilotSessions(options));
+        const sessions = [];
+        for (const item of list.sessions) {
+          const bound = sessionSelections[vendor].get(item.token);
+          if (!bound) continue;
+          const key = orbitKeys.listed(vendor, list.profileId, bound.selection);
+          const row = listedSessionRow(item, key, vendor, profile);
+          listedRows.delete(key);
+          listedRows.set(key, { client: vendor, token: item.token, row });
+          sessions.push(row);
+        }
+        while (listedRows.size > 2000) listedRows.delete(listedRows.keys().next().value);
+        return { sessions, sources, profiles: sources.filter(source => source.vendor === vendor).map(source => source.profile),
+          truncated: list.nextOffset != null || vendor === 'copilot' && list.sessions.length === options.limit,
+          partial: sessions.length === list.sessions.length ? null : { text: 'Some sessions were too large or empty.',
+            help: 'Only sessions available for inspection are shown.' } };
+      }
+      const { rows, homes, truncated } = await sessionRows({ query, profile: plain(profile) ? profile : undefined,
+        client: client || undefined, groupPrompt: orbitKeys.groupPrompt });
+      const unreadable = homes.filter(home => home.status !== 'ready' && sources.some(source => source.vendor === vendor && source.profile === home.profileName));
       return {
-        sessions: rows.map(({ updatedAt, ...row }) => row),
+        sessions: rows, sources,
         profiles: [...(defaultHome ? ['Default'] : []), ...data.profiles.filter(p => !p.client || p.client === 'codex').map(p => p.name)],
         partial: unreadable.length ? { text: `${unreadable.map(home => `${home.profileName}’s history couldn’t be read${home.reason ? ` (${home.reason})` : ''}`).join('; ')}. Sessions from the other profiles are listed.`,
           help: 'macOS asks before an app reads some folders. If a profile lives in Documents, Desktop or Downloads, allow access for the terminal that runs xfx ui in System Settings › Privacy & Security › Files and Folders, then reload.' } : null,
         truncated };
     },
 
+    async sessionPreview({ key } = {}) {
+      if (closing) throw new UiError(409, 'The app is stopping.', 'stopping');
+      const row = await rowFor(key);
+      if (!row) throw new UiError(404, 'This session is no longer available. List sessions again.', 'session-preview-missing');
+      if (row.vendor !== 'codex') return row;
+      // These are read-only local scans, independent of job admission. Share
+      // duplicate requests and bound scans even during rapid keyboard navigation.
+      while (!closing && previewReads.size >= 2 && !previewReads.has(key))
+        await Promise.race(previewReads.values());
+      if (closing) throw new UiError(409, 'The app is stopping.', 'stopping');
+      if (previewReads.has(key)) return previewReads.get(key);
+      const selected = parseKey(key);
+      const read = auditNativeSession(store, selected.profile, selected.id, { defaultUserHome, includeReplay: true, previewRootOnly: true })
+        .then(run => ['ready', 'partial'].includes(run.status) ? sessionPreview(row, run, orbitKeys.groupPrompt) : { ...row, historyText: 'Recorded details unavailable' },
+          () => ({ ...row, historyText: 'Recorded details unavailable' }))
+        .finally(() => previewReads.delete(key));
+      previewReads.set(key, read);
+      return read;
+    },
+
     async inspectSession(input = {}) {
       if (closing) throw new UiError(409, 'The app is stopping.', 'stopping');
       if (!input || typeof input !== 'object' || Array.isArray(input)) throw new UiError(400, 'Choose one session from a session list or report.', 'invalid-session-selection');
+      const listed = Object.keys(input).length === 1 ? listedRow(input.key) : null;
+      if (listed) input = { client: listed.client, token: listed.token };
       const keys = Object.keys(input);
       const fromKey = keys.length === 1 && typeof input.key === 'string';
       const fromReport = keys.length === 2 && typeof input.report === 'string' && ['a', 'b'].includes(input.side);
@@ -1101,7 +1194,7 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
         const id = randomUUID(), directories = [];
         await admission.acquire(id);
         try {
-          let value, title;
+          let value, title = listed?.row.title;
           if (fromReport) {
             const source = await comparisonFor(input.report);
             const { subject } = subjectOf(source.value);
@@ -1159,6 +1252,12 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
     },
 
     async association({ left, right }) {
+      if (listedRow(left) || listedRow(right)) {
+        const [a, b] = await Promise.all([rowFor(left), rowFor(right)]);
+        if (!a || !b) throw new UiError(410, 'A selected session is unavailable. List sessions again.', 'session-selection-expired');
+        return { basis: 'unknown', title: ASSOCIATION.unknown.title, text: ASSOCIATION.unknown.text,
+          suggestedVariables: [], sides: { a, b } };
+      }
       const ref = `s.${encodeRef({ l: left, r: right })}`;
       const { value } = await comparisonFor(ref);
       const view = presentComparison(value);
@@ -1169,15 +1268,22 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
     },
 
     async compareSessions({ left, right, sameTask, variables, title }) {
-      parseKey(left); parseKey(right);
+      const a = listedRow(left), b = listedRow(right);
+      if (!a) parseKey(left);
+      if (!b) parseKey(right);
       if (left === right) throw new UiError(400, 'Choose two different sessions.', 'invalid-selection');
       const selection = { l: left, r: right };
       if (typeof sameTask === 'string' && plain(sameTask)) selection.t = sameTask.trim();
       if (Array.isArray(variables)) { const v = variables.filter(plain).slice(0, 20); if (v.length) selection.v = v; }
+      const named = selection.t ?? (plain(title) ? title : undefined);
+      if (a || b) {
+        if (closing) throw new UiError(409, 'The app is stopping.', 'stopping');
+        const { ref } = await compareListedPair(a ?? { key: left }, b ?? { key: right }, selectionControl(selection), named);
+        return { ref };
+      }
       // Private declarations stay in process memory; only an opaque token enters the URL.
       const ref = selection.t ? `p.${randomUUID()}` : `s.${encodeRef(selection)}`;
       if (selection.t) privateSelections.set(ref, selection);
-      const named = selection.t ?? (plain(title) ? title : undefined);
       if (named) titles.set(ref, named.slice(0, 200));
       await comparisonFor(ref);
       return { ref };
@@ -1601,6 +1707,18 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
 
     async report({ ref }) { return reportView(ref); },
 
+    async decision({ ref } = {}) {
+      if (typeof ref !== 'string' || !ref) throw new UiError(400, 'Choose a report first.', 'invalid-report-ref');
+      const { value } = await comparisonFor(ref);
+      return decisions.read(subjectOf(value).subject);
+    },
+
+    async saveDecision({ ref, ...decision } = {}) {
+      if (typeof ref !== 'string' || !ref) throw new UiError(400, 'Choose a report first.', 'invalid-report-ref');
+      const { value } = await comparisonFor(ref);
+      return decisions.save(subjectOf(value).subject, decision);
+    },
+
     async evidence({ ref }) {
       const { value, saved, selection } = await comparisonFor(ref);
       const { subject } = subjectOf(value);
@@ -1734,12 +1852,13 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
       }
       const savedAt = new Date().toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
       let warning;
-      try { await saveRecent({ id: randomUUID(), title: plan.title, savedAt, folder, jsonPath: result.evidencePath }); }
+      const recentId = randomUUID();
+      try { await saveRecent({ id: recentId, title: plan.title, savedAt, folder, jsonPath: result.evidencePath }); }
       catch { warning = 'Both files were saved, but Recent could not be updated. Use the folder location below to reopen them.'; }
       const reviewPacketRef = reviewPacketReport
         ? register(reviewPacketReport, { title: plan.title, savedAt, path: result.evidencePath }).ref : undefined;
       return { folder: `${tilde(folder)}/`, files: [basename(result.output), basename(result.evidencePath)], contentIncluded: 'not included',
-        ...(warning ? { warning } : {}),
+        ...(warning ? { warning } : { recentId }),
         replayContentIncluded: includeReplayContent && plan.replayAvailable ? 'included where available, with known secret patterns redacted' : 'not included',
         ...(reviewPacket ? { reviewPacketFingerprint: reviewPacket.evidenceFingerprint, reviewPacketRef } : {}) };
     },
@@ -1785,29 +1904,7 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
         || !PROFILE_CLIENTS.includes(side.client) || typeof side.token !== 'string' || !UUID.test(side.token))
         || left.token === right.token)
         throw new UiError(400, 'Choose two distinct sessions from their profile lists.', 'invalid-session-selection');
-      const operation = (async () => {
-        const id = randomUUID(), directories = [];
-        await admission.acquire(id);
-        try {
-          const parent = join(store.directory, 'ui-imports');
-          await privateDirectory(store.directory, true);
-          await privateDirectory(parent, true);
-          const a = await importListedSession(left.client, left.token, join(parent, randomUUID()), directories);
-          const b = await importListedSession(right.client, right.token, join(parent, randomUUID()), directories);
-          const value = compareAuditRuns(a, b);
-          return register(value, { title: 'Imported native sessions', savedAt: null, path: null });
-        } catch {
-          for (const artifact of directories) {
-            const current = await lstat(artifact.directory).catch(() => null);
-            if (current?.dev === artifact.dev && current.ino === artifact.ino)
-              await rm(artifact.directory, { recursive: true, force: true });
-          }
-          throw new UiError(422, 'A selected session or its profile context is no longer available. List sessions again in the original profile.', 'session-selection-unavailable');
-        } finally { admission.release(id); }
-      })();
-      activeImports.add(operation);
-      try { return await operation; }
-      finally { activeImports.delete(operation); }
+      return compareListedPair(left, right);
     },
     async codexSessions({ profile, limit = '30' } = {}) {
       if (!plain(profile) || !/^\d{1,3}$/.test(limit) || Number(limit) < 1 || Number(limit) > 100)
@@ -1883,7 +1980,7 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
             else imported.push(await importCopilotTranscript(selected, options));
             if (artifact) directories.push(artifact);
           }
-          const value = compareAuditRuns(imported[0], imported[1]);
+          const value = compareImportedSessions(imported[0], imported[1]);
           return { ...register(value, { title: 'Imported Copilot conversations', savedAt: null, path: null }), origin: 'copilot-import' };
         } catch {
           for (const artifact of directories) {
@@ -1938,7 +2035,7 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
               imported.push(await importListedSession('claude-code', selected.token, directory, directories));
             } else imported.push(await importClaudeTranscript(selected, options));
           }
-          const value = compareAuditRuns(imported[0], imported[1]);
+          const value = compareImportedSessions(imported[0], imported[1]);
           const summary = register(value, { title: 'Imported Claude Code conversations', savedAt: null, path: null });
           return { ...summary, origin: 'claude-code-import' };
         } catch {

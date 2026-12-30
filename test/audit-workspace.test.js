@@ -178,6 +178,10 @@ test('snapshot captures edits, deletion, executable mode, binary data and untrac
   assert.equal(snap.files.find(row => row.path === 'delete.me').newOid, '0'.repeat(40));
   assert.equal(snap.files.find(row => row.path === 'payload.bin').binary, true);
   assert.equal(snap.files.find(row => row.path === 'delete.me').status, 'D');
+  // Force-adding an ignored file in the agent's index must not hide it
+  // from the independent snapshot or disclose its contents in the diff.
+  await command('git', ['-C', f.workspace, 'add', '--force', 'ignored.txt'], f.root);
+  assert.doesNotMatch(patch, /private ignored output/);
   assert.equal(snap.fingerprint, (await snapshotAuditWorkspace({ directory: f.workspace, outputDirectory: f.runDirectory, label: 'check', owner: f.owner })).fingerprint);
 });
 
@@ -198,6 +202,49 @@ test('retains only a bounded redacted patch from the trusted in-memory snapshot 
   assert.equal(JSON.parse(await readFile(snapshot.metadataPath, 'utf8')).patchSha256, snapshot.patchSha256);
   const defaultSnapshot = await snapshotAuditWorkspace({ directory: f.workspace, outputDirectory: f.runDirectory, label: 'task-end-default', owner: f.owner });
   assert.equal(Object.hasOwn(defaultSnapshot, 'patchContent'), false);
+});
+
+test('isolates overlapping task edits from setup, check output and ignored files', async t => {
+  const f = await fixture(t);
+  const created = await createAuditWorkspace({ repository: f.repository, commit: f.commit, directory: f.workspace, owner: f.owner });
+  const snapshot = (label, options) => snapshotAuditWorkspace({ directory: f.workspace, outputDirectory: f.runDirectory, label, owner: f.owner, ...options });
+  const sharedPath = join(f.workspace, 'README.md');
+  await writeFile(sharedPath, 'setup baseline\ncommon context\n');
+  await writeFile(join(f.workspace, 'setup-only.txt'), 'setup artifact\n');
+  await writeFile(join(f.workspace, 'ignored.txt'), 'private setup output\n');
+  const initial = await snapshot('before-task', { retainTrackedTree: true });
+  const endInput = { postSetupSnapshot: initial, baselineFingerprint: initial.fingerprint, verifiedTaskEnd: true };
+  const unchanged = await snapshot('unchanged', endInput);
+  assert.equal(unchanged.patchContent.reason, 'no-changes');
+  assert.equal(unchanged.patchContent.isolatedPatchBytes, 0);
+  assert.ok(unchanged.patchContent.sourcePatchBytes > 0);
+
+  await writeFile(sharedPath, 'agent implementation\ncommon context\n');
+  await writeFile(join(f.workspace, 'feature.test.js'), '// agent edits the tests\n');
+  await writeFile(join(f.workspace, 'ignored.txt'), 'private task output\n');
+  const taskEnd = await snapshot('task-end', endInput);
+  await writeFile(join(f.workspace, 'check-generated.txt'), 'check output\n');
+  await snapshot('after-checks');
+
+  const rawBefore = await readFile(initial.patchPath, 'utf8');
+  const rawEnd = await readFile(taskEnd.patchPath, 'utf8');
+  assert.match(rawBefore, /setup-only\.txt/);
+  assert.match(rawEnd, /setup-only\.txt/);
+  assert.equal(taskEnd.patchContent.status, 'available');
+  assert.equal(taskEnd.patchContent.basis, 'post-setup-to-task-end');
+  assert.equal(taskEnd.patchContent.sourceBaseline.tree, created.sourceTree);
+  assert.equal(taskEnd.patchContent.postSetupTree, initial.trackedTree);
+  assert.equal(taskEnd.patchContent.sourcePatchSha256, taskEnd.patchSha256);
+  assert.deepEqual(taskEnd.patchContent.testPaths, ['feature.test.js']);
+  assert.match(taskEnd.patchContent.text, /^-setup baseline\n\+agent implementation\n common context$/m);
+  assert.doesNotMatch(taskEnd.patchContent.text, /setup-only\.txt|check-generated\.txt|ignored\.txt/);
+
+  const fallback = await snapshot('fallback', { ...endInput, verifiedTaskEnd: false });
+  assert.equal(fallback.patchContent.reason, 'task-isolation-unavailable');
+  await writeFile(initial.patchPath, rawBefore.replace('setup artifact', 'edited artifact'));
+  const tampered = await snapshot('tampered', endInput);
+  assert.equal(tampered.patchContent.reason, 'task-isolation-unavailable');
+  assert.equal(Object.hasOwn(tampered.patchContent, 'text'), false);
 });
 
 test('compares real post-setup snapshots by tracked blob and ignored-file identity', async t => {

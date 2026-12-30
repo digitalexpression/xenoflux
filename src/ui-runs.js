@@ -13,6 +13,7 @@ import { resolveAuditExecutionProfile, snapshotAuditProfileSettings, compareAudi
 import { readAuditRecord } from './audit-experiment-store.js';
 import { showAuditRecord, recoverAuditExperiment } from './audit-experiment.js';
 import { nativeLimitReached } from './audit-presentation.js';
+import { summarizeRunCompletion, completionFactsText } from './audit-completion.js';
 import { compareAuditRuns } from './audit-report.js';
 import { resolveAuditProfile } from './audit-discovery.js';
 import { buildAuditComparisonConditions } from './audit-conditions.js';
@@ -41,6 +42,18 @@ function requestFileRules(request) {
   return { rules, taskContract: rules.length ? { id: 'ui-task', editableFiles, ...(lines ? { editableFileGlobs } : {}) } : undefined };
 }
 
+/** The exact text both agents receive and the private record keeps. */
+export function requestTask({ task, criteria }) {
+  if (criteria !== undefined && typeof criteria !== 'string') throw new Error('Enter acceptance criteria as text.');
+  if (typeof task !== 'string' || !task.trim()) throw new Error('Describe the task first.');
+  return criteria?.trim() ? `${task.trimEnd()}\n\nAcceptance criteria:\n${criteria.trim()}` : task;
+}
+
+export function commandTimeoutMs(value = 1) {
+  if (!Number.isInteger(value) || value < 1 || value > 60) throw new Error('Choose a setup and check time limit from 1 to 60 whole minutes.');
+  return value * 60000;
+}
+
 function requestSpec(request) {
   if (!request || typeof request !== 'object' || Array.isArray(request)) throw new Error('Describe the task first.');
   if (request.fileRulesFormat !== undefined && request.fileRulesFormat !== 'lines') throw new Error('Enter one file path or wildcard pattern per line.');
@@ -53,22 +66,23 @@ function requestSpec(request) {
   if (execution !== undefined && (!execution || typeof execution !== 'object' || Array.isArray(execution)
     || Object.keys(execution).some(key => key !== 'a' && key !== 'b')))
     throw new Error('Choose execution settings for comparison sides A and B');
-  const commandList = (rows = []) => {
+  const commandList = (rows = [], timeoutMs) => {
     if (!Array.isArray(rows) || rows.length > 20) throw new Error('Choose at most twenty commands.');
     return rows.map(row => {
       if (typeof row?.command !== 'string' || !row.command.trim()) throw new Error('Each setup or verification command must contain the command you want to run.');
-      return { name: row.name, argv: ['/bin/sh', '-lc', row.command], timeoutMs: 60000 };
+      return { name: row.name, argv: ['/bin/sh', '-lc', row.command], timeoutMs };
     });
   };
   const defaultExecution = advanced.reasoningEffort ? { reasoningEffort: advanced.reasoningEffort } : {};
   const runMs = advanced.timeMinutes === null ? null : (advanced.timeMinutes ?? 15) * 60000;
   const { rules, taskContract } = requestFileRules(request);
   const spec = validateAuditSpec({ schemaVersion: 1, repository: request.repository, revision: request.commit,
-    task: request.task, profiles: ['a', 'b'].map(sideId => ({ name: request[sideId], sideId,
+    task: requestTask(request), profiles: ['a', 'b'].map(sideId => ({ name: request[sideId], sideId,
       ...(clients?.[sideId] ? { client: clients[sideId] } : {}),
       ...(advanced.program && (!clients?.[sideId] || clients[sideId] === 'codex') ? { executable: advanced.program } : {}), execution: execution && Object.hasOwn(execution, sideId) ? execution[sideId] : defaultExecution })),
     limits: { runMs, ...(runMs === null ? { experimentMs: null } : {}), outputBytes: (advanced.outputMiB ?? 8) * 1024 * 1024, maxRuns: 2 },
-    checks: commandList(request.checks), setup: commandList(advanced.setup),
+    checks: commandList(request.checks, commandTimeoutMs(advanced.checkTimeoutMinutes)),
+    setup: commandList(advanced.setup, commandTimeoutMs(advanced.setupTimeoutMinutes)),
     parallel: true, networkAccess: Object.hasOwn(advanced, 'networkAccess') ? advanced.networkAccess : true,
     ...(Object.hasOwn(advanced, 'approvalsReviewer') ? { approvalsReviewer: advanced.approvalsReviewer } : {}),
     ...(Object.hasOwn(advanced, 'autonomous') ? { autonomous: advanced.autonomous } : {}),
@@ -255,7 +269,7 @@ export function createUiRuns({ store, defaultUserHome, context = {}, admission }
       checks: spec.checks.map(check => `${check.name}: ${check.argv[2]} (up to ${minutes(check.timeoutMs)})`),
       limits: [`${minutes(spec.limits.runMs)} per profile; ${minutes(spec.limits.experimentMs)} overall.`,
         `Output per program: ${spec.limits.outputBytes / 1024 / 1024} MiB.`,
-        spec.autonomous ? 'Both clients run without approval prompts under their native permission rules.' : spec.approvalsReviewer === 'user'
+        spec.autonomous ? 'Both clients run without approval prompts under their native permission rules. If an action still needs a person, Xenoflux keeps the partial work and never retries or widens permissions.' : spec.approvalsReviewer === 'user'
           ? 'Each client asks you to approve actions that need permission.' : spec.approvalsReviewer === 'auto_review'
             ? 'Both clients use native automatic review. Requests that need your decision appear in progress.' : 'Each client uses the selected profile’s approval policy.',
         ...preview.profiles.map((profile, index) => {
@@ -269,7 +283,9 @@ export function createUiRuns({ store, defaultUserHome, context = {}, admission }
         ...(!spec.approvalsReviewer && !spec.autonomous && preview.profiles.some((profile, index) => profile.client && profile.client !== 'codex' && !spec.profiles[index].execution.permissionMode)
           ? ['Inherited permissions can allow native actions without asking. The profile’s effective permission mode is unknown before launch.'] : []),
         ...(spec.profiles.some(profile => profile.execution.model === 'auto') ? ['Copilot Auto can select a different model per turn. This pair may not be reproducible.'] : []),
-        ...spec.setup.map(command => `Setup before each task: ${command.name}: ${command.argv[2]} (ordinary program outside the Codex sandbox).`),
+        ...spec.setup.map(command => `Setup before each task: ${command.name}: ${command.argv[2]} (up to ${minutes(command.timeoutMs)}; ordinary program outside the model sandbox).`),
+        ...((spec.setup.length || spec.checks.length) && spec.limits.runMs !== null
+          ? ['A setup or check command stops at its own limit or when its side’s time runs out, whichever comes first.'] : []),
         'Native skill-use capture is best effort. No automatic scoring is run.'],
       willDo: ['Start exactly two real model tasks using the selected profiles’ sign-ins.', 'Run only the setup and verification commands listed here.', 'Retain the evidence and open the shared comparison report.'],
       never: ['Never silently swap or sign in a profile.', 'Never quit existing Codex or Terminal clients.', 'Never automatically restart interrupted model tasks.'],
@@ -361,13 +377,14 @@ export function createUiRuns({ store, defaultUserHome, context = {}, admission }
     const state = current?.state, report = current?.report ?? work?.result;
     const spec = current?.record.spec ?? work?.spec;
     const runRecords = await Promise.all((state?.runs ?? []).map(reference => readAuditRecord(store, reference.id)));
-    const checksFailed = (report?.runs ?? []).some(item => (item.outcome?.checks ?? item.checks ?? []).some(check => check.status === 'failed'));
-    const tasksCompleted = report?.runs?.length === saved.profiles.length && report.runs.every(item =>
-      (item.task?.nativeTurnStatus ?? item.outcome?.task?.nativeTurnStatus ?? item.outcome?.nativeTurnStatus) === 'completed'
-      && (item.task?.status ?? item.outcome?.task?.status) !== 'failed');
+    const completion = (report?.runs ?? []).map(run => summarizeRunCompletion(run, { selectedChecks: spec?.checks }));
+    const checksFailed = completion.some(item => item.checks.includes('failed'));
+    const tasksCompleted = completion.length === saved.profiles.length && completion.every(item => item.mainTurn === 'completed')
+      && !report.runs.some(run => (run.task?.status ?? run.outcome?.task?.status) === 'failed');
+    const delegationUnconfirmed = completion.some(item => item.delegatedWork.state === 'unconfirmed');
     let status = live ? 'running' : !current ? 'failed' : !current.finalized ? 'interrupted'
       : report.status === 'timeout' ? 'time-limit' : report.status === 'cancelled' ? saved.stoppedAt ? 'interrupted' : 'cancelled'
-        : report.status === 'interrupted' ? 'interrupted' : report.status === 'complete' ? 'finished'
+        : report.status === 'interrupted' ? 'interrupted' : report.status === 'complete' ? delegationUnconfirmed ? 'finished-partial' : 'finished'
           : checksFailed ? 'check-failed' : report.status === 'partial' && tasksCompleted && !report.failures?.length ? 'finished-partial' : 'failed';
     let recovery = null;
     if (!live && current && !current.finalized) {
@@ -381,7 +398,8 @@ export function createUiRuns({ store, defaultUserHome, context = {}, admission }
         recovery = { previewToken, facts: plan.actions.map(action => `Run ${action.runId}: ${action.status}${action.releasesOwnedReservation ? '; release its owned reservation' : ''}${action.reason ? `; ${action.reason}` : ''}. No task will resume.`) };
       }
     }
-    const stateText = { running: 'Running', finished: 'Finished', 'finished-partial': 'Tasks completed · evidence partial', 'check-failed': 'A check failed', cancelled: 'Cancelled', 'time-limit': 'Time limit reached', interrupted: 'Interrupted', 'cannot-tidy': 'Cannot tidy up yet', failed: 'Could not finish' }[status];
+    const partialText = delegationUnconfirmed ? 'Main turns completed · delegated work unconfirmed' : 'Tasks completed · evidence partial';
+    const stateText = { running: 'Running', finished: 'Finished', 'finished-partial': partialText, 'check-failed': 'A check failed', cancelled: 'Cancelled', 'time-limit': 'Time limit reached', interrupted: 'Interrupted', 'cannot-tidy': 'Cannot tidy up yet', failed: 'Could not finish' }[status];
     const started = Date.parse(current?.record.createdAt ?? saved.createdAt), ended = Date.parse(report?.execution?.completedAt ?? '') || Date.now();
     const elapsedMs = Math.max(0, ended - started), limit = spec?.limits.experimentMs;
     const columns = saved.profiles.map((profile, index) => {
@@ -392,6 +410,14 @@ export function createUiRuns({ store, defaultUserHome, context = {}, admission }
       const nativeStatus = task?.nativeTurnStatus ?? outcome.outcome?.nativeTurnStatus
         ?? record?.captureCheckpoint?.run?.outcome?.nativeTurnStatus;
       const setup = outcome.setup ?? [], checks = outcome.outcome?.checks ?? outcome.checks ?? record?.state.outcome?.checks ?? [];
+      const observed = record?.captureCheckpoint;
+      const facts = summarizeRunCompletion({
+        ...observed?.run, ...outcome,
+        status: phase === 'not-started' ? 'not-started' : outcome.status,
+        outcome: { ...(outcome.outcome ?? record?.state.outcome), nativeTurnStatus: nativeStatus },
+        capture: outcome.capture ?? observed?.capture,
+        taskEnd: outcome.taskEnd ?? record?.state.taskEnd,
+      }, { selectedChecks: spec?.checks });
       const captureErrors = [
         ...(Array.isArray(outcome.capture?.errors) ? outcome.capture.errors : []),
         ...(Array.isArray(record?.captureCheckpoint?.capture?.errors) ? record.captureCheckpoint.capture.errors : []),
@@ -406,8 +432,9 @@ export function createUiRuns({ store, defaultUserHome, context = {}, admission }
       const started = phase !== 'not-started' && Boolean(outcome.sourceWorkspace?.directory || record?.state.workspace?.finalFingerprint
         || (['setup', 'task', 'capture', 'checks', 'complete'].includes(phase) && record?.state.workspace?.directory));
       // Process elapsed time is not evidence that a native model turn began or completed.
-      const taskCompleted = nativeStatus === 'completed';
+      const taskCompleted = facts.mainTurn === 'completed';
       const neverStarted = !record || phase === 'not-started';
+      const checksSkipped = preflightUnavailable || (facts.checks.length > 0 && facts.checks.every(check => check === 'skipped'));
       const phaseAt = /workspace/.test(phase) ? 0 : phase === 'setup' ? 1 : ['task', 'capture'].includes(phase) ? 2
         : phase === 'checks' ? 3 : phase === 'complete' ? 4 : -1;
       const phaseState = (position, done) => done ? 'done' : live && phaseAt === position ? 'active'
@@ -418,13 +445,14 @@ export function createUiRuns({ store, defaultUserHome, context = {}, admission }
           : setup.some(item => item.status === 'failed') ? 'failed' : phaseState(1, phaseAt > 1 || (setup.length === spec.setup.length && setup.every(item => item.status === 'passed'))) },
         { text: neverStarted ? 'Model task not started' : preflightUnavailable ? 'Model task did not start' : !live && !taskCompleted ? 'Model task stopped; completion not recorded' : 'Model task',
           state: neverStarted ? 'skipped' : preflightUnavailable || limitReached || nativeStatus === 'failed' ? 'failed' : phaseState(2, taskCompleted) },
-        { text: !spec?.checks?.length ? 'No verification checks selected' : preflightUnavailable ? 'Verification checks skipped' : 'Verification checks', state: preflightUnavailable || !spec?.checks?.length ? 'skipped'
+        { text: !spec?.checks?.length ? 'No verification checks selected' : checksSkipped ? 'Verification checks skipped' : 'Verification checks', state: checksSkipped || !spec?.checks?.length ? 'skipped'
           : checks.some(item => item.status === 'failed') ? 'failed' : phaseState(3, checks.length === spec.checks.length && checks.every(item => item.status === 'passed')) },
         { text: 'Evidence saved', state: record?.finalized ? 'done' : phaseState(4, false) },
       ];
       const side = index ? 'b' : 'a';
       const waitingForUser = live && [...work.pendingRequests.values()].some(request => request.side === side);
       return { side, profile, state: waitingForUser ? 'Waiting for your response' : record?.state.status ?? 'Not started',
+        ...((!live || record?.finalized) && !neverStarted ? { completion: completionFactsText(facts) } : {}),
         failure: limitReached ? 'The native client reported a usage or rate limit.' : startupSandboxUnavailable ? 'The native command sandbox could not be verified, so the model task did not start.'
           : reviewerUnavailable ? 'The native client did not confirm the requested approval mode, so the model task did not start.'
           : settingsUnavailable ? 'The native client did not confirm the requested settings. The model turn did not start.'
@@ -490,7 +518,7 @@ export function createUiRuns({ store, defaultUserHome, context = {}, admission }
     return compareAuditRuns(withConditions[0], withConditions[1]);
   }
   function activeJobs() {
-    return [...active.values()].map(work => ({ id: work.id, kind: 'comparison', task: work.task, profiles: work.profiles, href: `/runs/${work.id}` }));
+    return [...active.values()].map(work => ({ id: work.id, kind: 'comparison', task: work.task.split('\n')[0], profiles: work.profiles, href: `/runs/${work.id}` }));
   }
   const activeRun = () => activeJobs()[0] ?? null;
   async function recent() {
@@ -512,5 +540,7 @@ export function createUiRuns({ store, defaultUserHome, context = {}, admission }
     const failures = receipts.filter(result => result.status === 'rejected').map(result => result.reason);
     if (failures.length) throw new AggregateError(failures, 'Owned comparisons stopped; some shutdown receipts could not be saved');
   }
-  return { runOptions, runPreview, startRun, run, respondRun, cancelRun, recoverRun, comparison, activeJobs, activeRun, recent, close };
+  // Only the private implementation review can request the original instructions.
+  const reviewTaskText = async id => (await load(id)).current?.record?.task;
+  return { runOptions, runPreview, startRun, run, respondRun, cancelRun, recoverRun, comparison, reviewTaskText, activeJobs, activeRun, recent, close };
 }

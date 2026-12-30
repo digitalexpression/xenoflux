@@ -221,10 +221,23 @@ themselves; keep their exact producer guards and regression controls in the adap
 ## Persistence, cancellation and recovery
 
 Prepared review input IDs are UUID preview tokens; save frozen report/projection/prompt
-hashes, profile/workspace identity and inclusion choice with private 0600 task files.
+hashes, profile/workspace identity and inclusion choice with owner-only task files.
 Inputs remain authoritative after live reference/source loss. Revalidate their hashes
 before dispatch/after completion. Altered/unreadable inputs or response bytes remain
 explicit, never silently accepted or reconstructed from current history.
+
+Implementation review gives the reviewer a separate, owner-readable candidate
+file. Bind the private task to both task fingerprints. Include only verified
+post-setup changes, completion facts, runner checks tied to the captured files
+and explicitly selected check output. Keep the comparison sidecar for local
+reopening. A prompt cannot enforce isolation. Identify reviewer overlap by client
+and stable profile ID. A substantive recommendation requires sufficient evidence,
+a complete attributed response and references to the task and both candidates
+in the verified input. Reference validation cannot certify reasoning.
+
+Store implementation and setup preferences together with an optional rationale,
+keyed by the ordered comparison evidence. Reject stale revisions. Preferences
+remain local and separate from evidence, reviews, profiles and working files.
 
 Durable idempotency lookup precedes volatile preview/report requirements. Exclusive
 staging and one Start promise prevent duplicate dispatch after clicks/retries/restart.
@@ -353,6 +366,12 @@ hash-bound journal checkpoint; storage failure latches rejection. Recovery repla
 committed prefixes; interrupted tails remain uncertain. Durability and sender
 acknowledgement are different facts.
 
+Use the same completion facts in progress, reports, exports and implementation
+review. Separate the main turn, delegated work, owned process shutdown, snapshot
+boundary, selected checks and coverage. Absence of a child terminal event leaves
+completion unconfirmed. Absence of visibility means unknown. A passing check
+establishes neither child completion nor an exact task-end boundary.
+
 Single-session inspection uses the same retained run, replay and accounting owners
 as comparison. It never creates a second session to fill a comparison. Native
 turn controls are joined only to matching owned actors and turns in the verified
@@ -383,13 +402,22 @@ Repeated evidence retains planned/selected denominators, missing samples, contra
 and task/rubric/recipe compatibility. One pair proves no consistency, causality or winner.
 Do not invent customers, testimonials, benchmark results or native qualification.
 
+Keep Claude startup inventory separate from invocation and main-loop counters
+separate from cumulative query usage. Preserve individual Copilot receipts with
+their accounting identity and actor attribution where available. Never sum the
+latest receipt as a task total. Bind Codex reroutes and final observed model to
+owned turns. Unresolved attribution cannot supply a missing model or usage total.
+
 Exports omit recorded bodies by default. Explicit inclusion uses bounded redaction,
 never a promise that arbitrary prose/code/metadata is public-safe. Preserve evidence
 bound to reviews; a disclosure change requires another packet/review rather than
 silently stripping inputs. Freeze all supported evidence/limits for source-free reopen.
 Preserve whole structured bodies or omit with a limit; never label truncated patches
 complete. Current check output is bounded to 64 KiB per stream and text patches to
-256 KiB per side; baseline patches may include setup and exclude ignored content.
+256 KiB per side. Legacy source-based patches may include setup. Derive new
+implementation patches from integrity-checked post-setup and verified task-end
+snapshots before checks. Omit ignored files and withhold the diff when isolation
+is uncertain. Test-path flags are heuristic. Never apply the redacted display diff.
 
 Claude imports use only the public stored-session reader in an isolated bounded helper
 with credentials and write/network/subprocess effects guarded before SDK load. Raw JSONL

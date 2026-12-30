@@ -64,7 +64,7 @@ async function fixture(t) {
   const reportsRoot = join(root, 'reports');
   const provider = createEngineProvider({ store, reportsRoot, defaultUserHome: join(root, 'no-default-home'),
     observeClients: async () => ({ cli: { state: 'not-running', text: 'not running' }, desktop: { state: 'not-running', text: 'not running' } }) });
-  return { root, store, provider, task, rollouts, reportsRoot };
+  return { root, store, provider, task, rollouts, reportsRoot, homes: [a.home, b.home] };
 }
 
 test('lists real profiles and sessions without reading content or starting clients', async t => {
@@ -501,4 +501,80 @@ test('profile cards report their folder and reveal rejects profiles the store do
   await assert.rejects(provider.revealProfileFolder({ name: 'baseline', client: 'claude-code' }), { status: 404 });
   await assert.rejects(provider.revealProfileFolder({ name: 'baseline', client: 'not-a-client' }), { status: 400 });
   await provider.close();
+});
+
+test('Orbit groups bounded full indexed prompts privately and previews one Codex session with replay evidence', async t => {
+  const f = await fixture(t);
+  const { DatabaseSync } = await import('node:sqlite');
+  const opening = 'Private opening prompt ' + 'x'.repeat(1000);
+  for (const home of f.homes) {
+    const db = new DatabaseSync(join(home, 'state_5.sqlite'));
+    db.exec('ALTER TABLE threads ADD COLUMN first_user_message TEXT; ALTER TABLE threads ADD COLUMN model TEXT; ALTER TABLE threads ADD COLUMN tokens_used INTEGER');
+    db.prepare('UPDATE threads SET first_user_message = ?, model = ?, tokens_used = ?').run(opening, 'indexed-model', 321);
+    db.close();
+  }
+  const [a, b] = await Promise.all(['baseline', 'strict-review'].map(async profile => (await f.provider.sessions({ profile })).sessions[0]));
+  assert.equal(a.timestamp, 2000);
+  assert.equal(a.model, 'indexed-model');
+  assert.equal(a.tokens, 321);
+  assert.equal(a.vendor, 'codex');
+  assert.match(a.promptGroup, /^[\w-]{43}$/);
+  assert.equal(a.promptGroup, b.promptGroup);
+  assert.doesNotMatch(JSON.stringify(a), /Private opening prompt|rollout-|state_5|model-a/);
+  const db = new DatabaseSync(join(f.homes[1], 'state_5.sqlite'));
+  const update = db.prepare('UPDATE threads SET first_user_message = ?');
+  update.run(opening + '!');
+  assert.notEqual((await f.provider.sessions({ profile: 'strict-review' })).sessions[0].promptGroup, a.promptGroup);
+  update.run('x'.repeat(16385));
+  assert.equal((await f.provider.sessions({ profile: 'strict-review' })).sessions[0].promptGroup, undefined);
+  db.close();
+
+  const records = (await readFile(f.rollouts[0], 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  records.splice(2, 0,
+    record('response_item', { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'Read sk-abcdefghij12345678' }] }),
+    record('response_item', { type: 'message', role: 'assistant', phase: 'analysis', content: [{ type: 'output_text', text: 'hidden reasoning' }] }),
+    record('response_item', { type: 'function_call', name: 'exec_command', call_id: 'a', arguments: 'private tool arguments' }),
+    record('response_item', { type: 'function_call_output', call_id: 'a', output: 'private tool output' }),
+    record('event_msg', { type: 'context_compacted' }),
+    record('event_msg', { type: 'error', error: { message: 'private error message' } }),
+    record('event_msg', { type: 'token_count', thread_id: f.task, info: { model_context_window: 4096,
+      last_token_usage: { input_tokens: 100 }, total_token_usage: { input_tokens: 270, output_tokens: 100, total_tokens: 370 } } }),
+    record('response_item', { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Here is the answer.' }] }, '2026-10-15T08:00:05.000Z'));
+  await writeFile(f.rollouts[0], records.map(row => JSON.stringify(row)).join('\n') + '\n');
+  const preview = await f.provider.sessionPreview({ key: a.key });
+  assert.equal(preview.model, 'model-a');
+  assert.equal(preview.turnCount, 1);
+  assert.equal(preview.promptGroup, a.promptGroup);
+  assert.equal(preview.prompt, 'Read [REDACTED]');
+  assert.equal(preview.reply, 'Here is the answer.');
+  assert.equal(preview.durationMs, 5000);
+  assert.equal(preview.toolCount, 1);
+  assert.equal(preview.errorCount, 1);
+  assert.equal(preview.compactionCount, 1);
+  assert.equal(preview.checkCount, undefined);
+  assert.deepEqual([preview.tokens, preview.inputTokens, preview.outputTokens], [370, 270, 100]);
+  const inspected = await f.provider.sessionInspection(await f.provider.inspectSession({ key: a.key }));
+  assert.equal(inspected.contextSamples.length, 1);
+  assert.equal(inspected.contextSamples[0].inputTokens, 100);
+  assert.equal(inspected.contextSamples[0].contextWindow, 4096);
+  assert.ok(preview.eventKinds.includes('tool-call') && preview.eventCount >= preview.eventKinds.length);
+  assert.doesNotMatch(JSON.stringify(preview), /sk-abcdefghij|hidden reasoning|private (tool|error)|rollout-/);
+  await assert.rejects(f.provider.sessionPreview({ key: f.rollouts[0] }), { code: 'invalid-selection' });
+});
+
+test('Orbit reads do not occupy native job admission and two sessions can come from the same Codex profile', async t => {
+  const f = await fixture(t);
+  await seedSession(f.homes[0], id(601), { title: 'Second task', model: 'model-b', turn: id(603) });
+  const provider = createEngineProvider({ store: f.store, maxActiveJobs: 1, defaultUserHome: join(f.root, 'no-default-home') });
+  t.after(() => provider.close());
+  const { sessions } = await provider.sessions({ profile: 'baseline' });
+  assert.equal(sessions.length, 2);
+  const [left, right] = sessions.map(row => row.key);
+  const [a, b, same, inspection] = await Promise.all([provider.sessionPreview({ key: left }), provider.sessionPreview({ key: right }),
+    provider.sessionPreview({ key: left }), provider.inspectSession({ key: left })]);
+  assert.deepEqual(a, same);
+  assert.notEqual(a.key, b.key);
+  assert.ok(inspection.ref);
+  const result = await provider.report(await provider.compareSessions({ left, right }));
+  assert.notEqual(result.a.session, result.b.session);
 });

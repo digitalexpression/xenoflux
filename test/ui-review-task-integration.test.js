@@ -6,6 +6,7 @@ import { chmod, rm, readFile, writeFile } from 'node:fs/promises';
 import { syncBuiltinESMExports } from 'node:module';
 import { join } from 'node:path';
 import { createUiRunsFixture } from '../test-support/ui-runs-fixture.js';
+import { seedNativeHistory } from '../test-support/ui-review-browser-fixture.js';
 import { record } from '../src/metadata.js';
 
 const advertisedModels = ['gpt-6-luna', 'fixture-explicit-model', 'fixture-unavailable', 'fixture-model-a', 'fixture-model-b',
@@ -546,4 +547,156 @@ test('an advertised choice removed from the initialized review connection fails 
   assert.equal(methods.includes('thread/start'), false);
   assert.equal(methods.includes('turn/start'), false);
   await assert.rejects(readFile(`${app.executable}.observed`), { code: 'ENOENT' });
+});
+
+test('session pair choices and review survive fresh reads but invalidate on changed rollout bytes', async t => {
+  const harness = reviewContext();
+  const app = await createUiRunsFixture({ reviewContext: harness.context });
+  t.after(() => app.close());
+  const keys = [], id = randomUUID();
+  for (const profile of ['baseline', 'strict-review']) {
+    await seedNativeHistory(app, profile, id, profile);
+    keys.push((await app.provider.sessions({ profile })).sessions[0].key);
+  }
+  const { ref } = await app.provider.compareSessions({ left: keys[0], right: keys[1] });
+  assert.match(ref, /^s\./);
+  const saved = await app.provider.saveDecision({ ref, code: 'a', setup: 'b', revision: 0 });
+  await app.restartServer();
+  assert.deepEqual(await app.provider.decision({ ref }), saved);
+  const preview = () => app.provider.previewReviewTask({ ref, profile: 'baseline', cwd: app.repository });
+  const start = ({ previewToken }) => app.provider.startReviewTask({ ref, previewToken });
+  const first = await preview();
+  assert.deepEqual(await app.provider.decision({ ref }), saved);
+  const review = await start(first);
+  await until(() => app.provider.reviewTask(review), row => row.status === 'completed', 'session review did not finish');
+  const second = await preview();
+  await seedNativeHistory(app, 'baseline', id, 'changed');
+  await assert.rejects(start(second), { code: 'review-preview-stale' });
+  assert.equal((await app.provider.decision({ ref })).revision, 0);
+  assert.equal(harness.calls.captures, 1);
+});
+
+test('implementation review discloses only approved inputs, checks citations and reopens without a second submission', async t => {
+  const harness = reviewContext();
+  const captures = [];
+  const answer = { verdict: 'candidate-2', reason: 'Addresses the requested fixture behavior.',
+    citations: ['task', 'candidate-1.changes', 'candidate-2.changes', 'candidate-2.check-1'] };
+  const app = await createUiRunsFixture({
+    mode: { check: 'output' },
+    beforeCapture: async ({ workspace, profile }) => {
+      await writeFile(join(workspace, 'README.md'), profile.profileName === 'baseline' ? 'LEFT_CHANGE_70\n' : 'RIGHT_CHANGE_90\n');
+      return true;
+    },
+    reviewContext: { ...harness.context, capture: async options => {
+      const file = options.task.match(/^Frozen report: (.+)$/m)[1];
+      captures.push({ prompt: options.task, packet: await readFile(file, 'utf8') });
+      const result = await harness.context.capture(options);
+      result.response.text = JSON.stringify(answer);
+      return result;
+    } },
+  });
+  t.after(() => app.close());
+  const run = await app.provider.runPreview({ ...input(app), task: 'TASK_8391', criteria: 'CRITERION_5921',
+    checks: [{ name: 'smoke', command: 'true # COMMAND_375' }] });
+  const started = await app.provider.startRun({ previewToken: run.previewToken });
+  await until(() => app.provider.run(started), value => value.state !== 'running', 'fixture comparison did not finish');
+  const ref = 'e.' + started.id;
+  const request = { ref, profile: 'baseline', cwd: app.repository, implementation: true };
+  const excluded = await app.provider.previewReviewTask(request);
+  assert.doesNotMatch(excluded.implementation.packet, /CHECK_STDOUT|CHECK_STDERR/);
+  assert.deepEqual(excluded.implementation.overlap, ['A']);
+  await assert.rejects(app.provider.previewReviewTask({ ...request, includeRecordedContent: true }), { code: 'invalid-review-content-choice' });
+  assert.equal(captures.length, 0);
+  const preview = await app.provider.previewReviewTask({ ...request, includeCheckOutput: true });
+  const { packet, limitations } = preview.implementation;
+  assert.deepEqual(limitations, []);
+  for (const marker of ['TASK_8391', 'CRITERION_5921', 'Disposable U3 project', 'LEFT_CHANGE_70', 'RIGHT_CHANGE_90', 'CHECK_STDOUT', 'CHECK_STDERR'])
+    assert.ok(packet.includes(marker), marker);
+  assert.doesNotMatch(packet, /COMMAND_375|sk-proj-|strict-review|fixture-model|native-baseline|wallMs|inputTokens/);
+  assert.doesNotMatch(preview.effectivePrompt, /audit.json|strict-review/);
+  assert.deepEqual(preview.inputs.map(file => file.name), ['input/candidates.json', 'prompt.md']);
+  const start = () => app.provider.startReviewTask({ ref, previewToken: preview.previewToken });
+  const [submitted, duplicate] = await Promise.all([start(), start()]);
+  assert.deepEqual(duplicate, submitted);
+  const done = await until(() => app.provider.reviewTask(submitted), value => value.status === 'completed', 'review did not finish');
+  assert.deepEqual(captures, [{ prompt: preview.effectivePrompt, packet }]);
+  assert.deepEqual(done.implementation.recommendation, answer);
+  assert.equal(done.implementation.packet, packet);
+  await app.restartServer();
+  assert.deepEqual(await start(), submitted);
+  assert.equal(captures.length, 1);
+  assert.deepEqual((await app.provider.reviewTask(submitted)).implementation, done.implementation);
+  await app.provider.report({ ref: done.reportRef });
+  const file = preview.inputs[0].path;
+  await chmod(file, 0o600);
+  await writeFile(file, '{}');
+  const tampered = await app.provider.reviewTask(submitted);
+  assert.equal(tampered.implementation.recommendation, null);
+  assert.equal(tampered.implementation.packet, null);
+  assert.equal(tampered.response.text, JSON.stringify(answer));
+  await assert.rejects(app.provider.report({ ref: done.reportRef }), { code: 'review-source-changed' });
+});
+
+test('review distinguishes unverified code, ignored changes, and checks skipped after failure from missing evidence', async t => {
+  const { buildImplementationPacket, assessImplementationAnswer } = await import('../src/audit-implementation-review.js');
+  const { buildAuditCheckEvidence } = await import('../src/audit-check-evidence.js');
+  const { buildAuditComparisonConditions } = await import('../src/audit-conditions.js');
+  const { createUiRuns } = await import('../src/ui-runs.js');
+  const app = await createUiRunsFixture({ beforeCapture: async ({ workspace, profile }) => {
+    await fsPromises.mkdir(join(workspace, '.git', 'info'), { recursive: true });
+    await writeFile(join(workspace, '.git', 'info', 'exclude'), 'ignored.log\n');
+    await writeFile(join(workspace, 'ignored.log'), 'PRIVATE_IGNORED_OUTPUT');
+    if (profile.profileName !== 'baseline') await writeFile(join(workspace, 'README.md'), 'Updated\n');
+    return true;
+  } });
+  t.after(() => app.close());
+  const request = { ...input(app), files: 'README.md' };
+  const preview = await app.provider.runPreview(request);
+  const started = await app.provider.startRun({ previewToken: preview.previewToken });
+  await until(() => app.provider.run(started), row => row.state !== 'running', 'comparison did not finish');
+  const subject = await createUiRuns({ store: app.store }).comparison(started.id);
+  const packet = () => buildImplementationPacket(subject, request.task, true);
+  const answer = { verdict: 'candidate-2', reason: 'Addresses the task.',
+    citations: ['task', 'candidate-1.changes', 'candidate-2.changes'] };
+  const choice = () => assessImplementationAnswer(packet(), JSON.stringify(answer)).recommendation;
+  const initial = packet();
+  assert.deepEqual(initial.limitations, []);
+  assert.equal(initial.caveats.filter(row => row.includes('unverified')).length, 2);
+  assert.equal(initial.caveats.filter(row => row.includes('ignored files')).length, 2);
+  assert.match(initial.evidence['candidate-1.changes'].diff, /No tracked changes/);
+  assert.deepEqual(initial.evidence['candidate-2.allowedChanges'].files, ['README.md']);
+  assert.doesNotMatch(JSON.stringify(initial), /PRIVATE_IGNORED_OUTPUT/);
+  assert.deepEqual(choice(), answer);
+
+  const checks = ['first', 'second'].map(name => ({ name, argv: ['true'] }));
+  for (const run of [subject.left, subject.right]) {
+    delete run.comparisonEvidence;
+    run.comparisonConditions.checkRecipes = buildAuditComparisonConditions({ spec: { checks } }).checkRecipes;
+    run.checks = run.outcome.checks = run === subject.left ? [{ name: 'first', status: 'failed', exitCode: 1 }]
+      : checks.map(({ name }) => ({ name, status: 'passed', exitCode: 0 }));
+    run.checkEvidence = buildAuditCheckEvidence({ checks, results: run.checks,
+      workspaceFingerprint: run.workspace.taskEnd.fingerprint,
+      outputs: [{ status: 'retained', stdout: 'partial', stderr: '', truncated: true }] });
+  }
+  assert.deepEqual(packet().limitations, []);
+  assert.match(packet().caveats.join(' '), /after an earlier failure/);
+  assert.match(packet().caveats.join(' '), /check 1 output is truncated/);
+  assert.match(packet().caveats.join(' '), /check 2 output is unavailable/);
+  assert.deepEqual(choice(), answer);
+  subject.right.checkEvidence.records.pop();
+  assert.equal(choice(), null);
+});
+
+test('implementation answers need frozen citations and sufficient evidence for a choice', async () => {
+  const { assessImplementationAnswer } = await import('../src/audit-implementation-review.js');
+  const citations = ['task', 'candidate-1.changes', 'candidate-2.changes'];
+  const packet = { evidence: Object.fromEntries(citations.map(key => [key, 'fixture'])), limitations: [] };
+  const answer = { verdict: 'candidate-1', reason: 'Reason', citations };
+  for (const value of ['prose', null, { ...answer, extra: true }, { ...answer, verdict: 'A' },
+    { ...answer, citations: ['task'] }, { ...answer, citations: [...citations, 'nonexistent'] }])
+    assert.equal(assessImplementationAnswer(packet, JSON.stringify(value)).recommendation, null);
+  packet.limitations.push('The task-end boundary is unverified.');
+  assert.equal(assessImplementationAnswer(packet, JSON.stringify(answer)).recommendation, null);
+  const uncertain = { verdict: 'unclear', reason: 'Missing trusted inputs.', citations: [] };
+  assert.deepEqual(assessImplementationAnswer(packet, JSON.stringify(uncertain)).recommendation, uncertain);
 });

@@ -878,6 +878,9 @@ test('a clean app-server exit cannot turn a failed native turn into a successful
   assert.equal(report.status, 'failed');
   assert.equal(report.exitCode, 4);
   assert.ok(report.failures.some(failure => failure.code === 'task-failed'));
+  const first = report.runs[0];
+  assert.equal(first.outcome.task.nativeTurnStatus, 'failed');
+  assert.deepEqual(h.finalized.get(first.id).outcome.task, first.outcome.task);
   assert.equal(h.calls.some(call => call.startsWith('check:')), false);
 });
 

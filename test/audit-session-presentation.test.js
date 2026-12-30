@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { presentSession } from '../src/audit-session-presentation.js';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { presentSession, presentSessionHarness } from '../src/audit-session-presentation.js';
+import { exportAuditReport, readAuditReport } from '../src/audit-store.js';
 
 test('session origin distinguishes historical readers, retained captures and unknown evidence', () => {
   const origins = [
@@ -24,6 +28,90 @@ test('session origin distinguishes historical readers, retained captures and unk
     assert.equal(view.limits.some(limit => /not an xfx-owned execution capture/.test(limit)), mode === 'Historical import');
   }
   assert.equal(presentSession({}).mode, 'Capture origin unknown');
+});
+
+test('frozen evidence retains distinct Claude usage scopes, startup inventory and context boundaries', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'xfx-provider-claude-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const owned = { agentId: 'native-session', turnId: 'main-turn' };
+  const ledger = { source: 'claude-sdk-model-usage', scope: 'query-pipeline', ...owned, sourceLine: 14, nativeEventId: 'result',
+    models: [
+      { model: 'main-model', values: { inputTokens: 100, cacheReadInputTokens: 20, cacheCreationInputTokens: 10, outputTokens: 10 } },
+      { model: 'claude-opus-5-6[1m]', values: { inputTokens: 90, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, outputTokens: 5 } },
+    ] };
+  const run = { schemaVersion: 1, kind: 'audit-run', id: 'claude-run', source: { kind: 'claude-agent-sdk', threadId: 'native-session' },
+    turns: [owned], usage: { observations: [
+      { source: 'claude-sdk-result', scope: 'single-submission', ...owned, sourceLine: 14, nativeEventId: 'result',
+        values: { input_tokens: 100, cache_read_input_tokens: 20, cache_creation_input_tokens: 10, output_tokens: 10 } },
+      ledger,
+    ] }, claudeStartupInventory: { source: 'claude-system-init', agentId: owned.agentId, turnId: null, sourceLine: 1,
+      tools: ['Bash'], skills: [], agents: null, mcpServers: [{ name: 'claude.ai Gmail', status: 'connected', source: 'project' }],
+      plugins: [{ name: 'example@local', version: '1.0' }], pluginErrors: null },
+    events: [{ kind: 'claude-compaction', source: 'claude-agent-sdk', ...owned, sourceLine: 6, trigger: 'auto', preTokens: 245, postTokens: null }] };
+  const output = join(dir, 'report.md');
+  const { evidencePath } = await exportAuditReport(run, { output, format: 'markdown' });
+  const reopened = await readAuditReport(evidencePath);
+  const groups = presentSessionHarness(reopened).providerEvidence;
+  assert.deepEqual(groups, presentSessionHarness(run).providerEvidence);
+  const scoped = groups.find(group => group.title === 'Claude usage scopes').rows;
+  assert.equal(scoped.find(row => row.label === 'Main loop').value, '130 input · 10 output');
+  assert.equal(scoped.find(row => row.label === 'Query pipeline').value, '220 input · 15 output');
+  const startup = groups.find(group => group.title === 'Claude startup inventory').rows;
+  assert.equal(startup.find(row => row.label === 'Skills').value, 'None reported');
+  assert.equal(startup.find(row => row.label === 'Agents').value, 'Not recorded');
+  assert.equal(startup.find(row => row.label === 'MCP servers').value, 'claude.ai Gmail · connected · project');
+  assert.equal(groups.find(group => group.area === 'context').rows[0].value, '245 before · Not recorded after');
+  assert.match(await readFile(output, 'utf8'), /Query pipeline · 220 input · 15 output/);
+  assert.equal(presentSessionHarness({ ...run, source: { ...run.source, threadId: 'foreign' } }).providerEvidence, undefined);
+  ledger.models[1].values.cacheCreationInputTokens = null;
+  assert.equal(presentSessionHarness(run).providerEvidence.find(group => group.title === 'Claude usage scopes').rows[1].value,
+    'Not recorded input · 15 output');
+});
+
+test('reopened Copilot requests retain root and attributed child events without a task total', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'xfx-provider-copilot-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const usage = (id, agentId, attribution, inputTokens, turnId = 'turn-1') =>
+    ({ source: 'assistant.usage', scope: 'request', attribution, nativeEventId: id, agentId, turnId, inputTokens,
+      cacheReadTokens: 12, outputTokens: 2 });
+  const run = { schemaVersion: 1, kind: 'audit-run', id: 'copilot-run', source: { kind: 'copilot-sdk-stdio', threadId: 'root' },
+    turns: [{ agentId: 'root', turnId: 'turn-1' }], usage: {
+      childAgents: [{ agentId: 'child', parentAgentId: 'root', toolCallId: 'task-call', nativeEventId: 'start-child', rootTurnId: 'turn-1' }],
+      unattributedChildUsage: 1,
+      observations: [usage('request-1', 'root', 'root', 100), usage('request-2', 'child', 'child', 80, null),
+        usage('request-3', 'root', 'root', 150), usage('foreign-request', 'foreign', 'child', 900)],
+    } };
+  const usageId = 'opaque+/'.repeat(68);
+  run.usage.observations[0].accounting = { sourceSessionId: 'root', sequence: 1, usageId };
+  const { evidencePath } = await exportAuditReport(run, { output: join(dir, 'report.json') });
+  const reopened = await readAuditReport(evidencePath);
+  const [detail] = presentSessionHarness(reopened).providerEvidence;
+  assert.equal(reopened.usage.observations[0].accounting.usageId, usageId);
+  assert.match(detail.rows[0].detail, /Usage ID fingerprint [a-f0-9]{16}/);
+  assert.doesNotMatch(detail.rows[0].detail, /opaque/);
+  assert.deepEqual(detail.rows.map(row => [row.label, row.value]), [
+    ['Main-session request', '100 input · 2 output'],
+    ['Child request', '80 input · 2 output'],
+    ['Main-session request', '150 input · 2 output'],
+  ]);
+  assert.match(detail.note, /Whole-task usage remains unavailable/);
+  assert.match(detail.note, /Child observations withheld.*1/);
+  assert.match(detail.rows[0].detail, /Cache read 12/);
+});
+
+test('Codex final model evidence is separate from reroutes and bound to the root turn', () => {
+  const run = { source: { kind: 'native-app-server-v2', threadId: 'root' }, turns: [{ agentId: 'root', turnId: 't1' }],
+    settingsEvidence: { observed: { model: 'org/final', modelStatus: 'observed', modelSource: 'model/rerouted', modelSourceLine: 9,
+      threadId: 'root', turnId: 't1', reroutes: [
+        { threadId: 'root', turnId: 't1', sourceLine: 9, fromModel: 'initial', toModel: 'org/final' },
+        { threadId: 'other', turnId: 't1', sourceLine: 10, fromModel: 'initial', toModel: 'foreign' },
+      ] } } };
+  const groups = () => presentSessionHarness(run).providerEvidence[0].rows;
+  assert.deepEqual(groups().map(row => row.value), ['org/final', 'initial → org/final']);
+  run.settingsEvidence.observed.modelStatus = 'ambiguous';
+  assert.equal(groups()[0].value, 'Conflicting observations');
+  run.settingsEvidence = { confirmed: { source: 'thread/start', model: 'initial' }, observed: null };
+  assert.equal(groups()[0].value, 'Not recorded');
 });
 
 test('import read context identifies the reader without establishing the historical execution surface', () => {
@@ -225,4 +313,20 @@ test('historical and empty event coverage explains its limits without inventing 
     assert.match(row.note, /not recorded.*does not prove/);
   }
   assert.equal(presentSession({}).coverage.find(row => row.name === 'Tools').state, 'unknown');
+});
+
+test('inspection limits context samples to accepted paired observations and counts each check once', () => {
+  const snapshot = { agentId: 'owner', turnId: 'first', recordedAt: '2026-01-02T03:04:05.000Z', sourceLine: 11,
+    disposition: 'accepted', modelContextWindow: 2048, last: { inputTokens: 111 }, total: { inputTokens: 900 } };
+  const check = { name: 'lint', status: 'passed' };
+  const view = presentSession({ checks: [check], outcome: { status: 'passed', checks: [check] }, usage: { observations: [
+    snapshot, { ...snapshot, disposition: 'duplicate' }, { ...snapshot, disposition: 'invalid' },
+    { ...snapshot, modelContextWindow: null }, { ...snapshot, last: null }, { ...snapshot, last: { inputTokens: -1 } },
+  ] } });
+  assert.equal(view.checkCount, 1);
+  assert.equal(view.outcomeStatus, 'passed');
+  assert.deepEqual(view.contextSamples, [{ agentId: 'owner', turnId: 'first', recordedAt: snapshot.recordedAt,
+    sourceLine: 11, inputTokens: 111, contextWindow: 2048 }]);
+  assert.equal(presentSession({ outcome: { checks: [] } }).checkCount, undefined);
+  assert.deepEqual(presentSession({}).contextSamples, []);
 });

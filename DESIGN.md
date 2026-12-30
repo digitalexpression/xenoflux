@@ -192,10 +192,12 @@ Let content determine height. Dense tables may reduce padding, but retain readab
 
 ### Comparison hub
 
-Give Compare a task and Compare setups equal panel weight. Use an icon in each
-header and full-width action links with an icon, a short description and a trailing
-chevron. Keep availability with its workflow and separate links with dividers.
-Stack the panels when their contents need more width. Recent comparisons follow
+Lead with **Compare two setups on a task** in a full-width panel with the hub's
+only primary action and its availability. Below it, give Compare recorded sessions
+and Compare setups equal panel weight. Use an icon in each of those headers and
+full-width action links with an icon, a short description and a trailing chevron.
+Separate links with dividers and stack the panels when their contents need more
+width. Keep every other route visible. Recent comparisons follow
 as flat links with aligned metadata. Keep Open saved report beside the list title.
 
 ### Primary action button
@@ -228,13 +230,21 @@ Use surface fill, primary text, control boundary and 8px corners. Keep a persist
 
 Select exactly two sessions with checkboxes, without a select-all control or separate side slots. Keep deselection available at the limit and explain why another selection is unavailable. Show task title, profile, client, project, recorded date and state, with identifiers in details. Use one grouped list with separators, visible checkboxes, selected background/foreground tokens and a 3px link/focus-colored leading edge on selected rows. Preserve keyboard operation and selection across filters and responsive layouts. Inspection and selection never start or resume a session. Show the recorded, user-declared or unknown task-association basis; matching titles never precheck a declaration or establish recorded equivalence.
 
-Below the list, a selection summary names the comparison sides: **Left** and **Right**, each with its profile name and task title, plus a **Swap sides** button. The first ticked session fills Left and the second fills Right; unticking one frees that side for the next tick. The summary reflects the same side assignments as the tray, so the report's column order is visible before Compare.
+Beside the list on wide screens and above it on narrow screens, a selection summary names the comparison sides: **Left** and **Right**, each with its profile name and task title, plus a **Swap sides** button. The first ticked session fills Left and the second fills Right; unticking one frees that side for the next tick. The summary reflects the same side assignments as the tray, so the report's column order is visible before Compare.
 
 ### Sessions library and comparison tray
 
 **Role:** Find a recorded session, inspect it, or collect two for a comparison.
 
-List sessions in one panel with a count heading. Each row shows title, project, recorded date and turns, then profile and client, the history state badge and its actions. Offer **Inspect**, **Add to comparison**, and the supported resume or report action. Row actions use a 32px height. From 1440px the fields align in columns. At narrower widths they wrap onto further lines.
+Lead with the count and search controls. Orbit groups the listed sessions into
+planets with selectable dots. Its palette identifies groups, while A and B keep
+the standard comparison colors. Connect only matching indexed opening prompts.
+Use the same selection and filters in Orbit and List. Keep the dated activity
+chart with the map. Show recorded coverage and distinguish unavailable values
+from zero. Place the selected reader beside the history or in a dialog when space
+is limited. Rows identify title, project, date, profile, client and history state
+and show turns when available. Offer **Inspect**, **Add to comparison**, and
+the supported resume or report action.
 
 **Add to comparison** adds the session to the tray, which stays across pages and reloads in the same window. The expanded desktop tray names Left and Right with each session's title and profile, a remove control per side, **Swap sides** and, once both are filled, the primary **Compare…** link to the picker. Narrow navigation shows the selection count and links to that picker. A picked row carries its side surface and offers removal from that side. With two picked, other add actions are disabled and the count heading says why. The tray hides on the picker, which shows the same pair in full, and empties after a comparison is created.
 
@@ -255,14 +265,21 @@ components without changing their interpretation.
 ### Comparison report
 
 Use Grouped evidence and Session replay. Keep paired layouts where there is room.
+Lead with the result for each side, its verification and the limitations that
+affect the result. Follow with scoped time and token measurements and a short
+list of observed behavioral differences. Each difference links to paired
+evidence or expands the recorded steps. Keep the direct link to code changes
+above these details. Preserve unknowns, source boundaries and the selected A/B
+order.
 At narrow widths, stack the sides and repeat their labels. Restrict horizontal
 scrolling to code, tables or dense event tracks that need it.
 
-Keep compact Left/Right identities and recorded session details above section
-navigation. Put supporting provenance in each side's native Details disclosure;
-keep task status, verification and coverage visible. Align the recorded model,
-task and capture time, tools and tracked file changes in Run facts. Keep related
-evidence in icon-labeled disclosures. An unavailable check count stays unknown.
+Put supporting provenance in each side's Details disclosure. Let people save
+implementation and setup preferences independently, with an optional reason
+and inline confirmation. In detailed evidence, Orbit comparison links both
+sessions to selectable observations. Run facts aligns the recorded model, task
+and capture time, tools and tracked file changes. An unavailable check count
+stays unknown.
 
 Stack the profiles' event maps in Session replay and give each retained session a
 lane. Use recorded parent links to identify subagent lanes. Stops open their source
@@ -489,9 +506,10 @@ export keeps Sessions for a retained session and Comparisons for a comparison.
 | Profiles | Registry entries, client discovery, setup inspection, profile creation and selected copying |
 | Activity | Sidebar link for current jobs, recent records, progress and recovery |
 
-The component sections above own each page's composition. Keep the hub's peer
-choices equal in weight, lead reports with Counts lead, and keep verification,
-completion and reviewer judgment separate. Setup comparisons use compact count
+The component sections above own each page's composition. Lead the hub with
+the task comparison and keep its other choices equal in weight. Lead reports
+with the paired result and keep verification, completion and reviewer judgment
+separate. Setup comparisons use compact count
 filters and a list/detail workspace; mixed-client inventories omit equivalence
 counts and copying. Skill packages keep one file navigation panel beside a single
 ruled file-content panel. Each file keeps its comparison state, exact text and

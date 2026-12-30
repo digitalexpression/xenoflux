@@ -95,7 +95,7 @@ export async function recordedHistoryClient(path, indexSource) {
   finally { await handle?.close(); }
 }
 
-async function rows(database, { limit, archived, query, threadId, turns = false, acceptRow }) {
+async function rows(database, { limit, archived, query, threadId, turns = false, acceptRow, groupPrompt }) {
   // One connection/transaction sees a consistent WAL snapshot. SQLite may
   // create its coordination sidecars, but readOnly forbids database writes.
   // Load lazily so non-history commands do not initialize SQLite.
@@ -111,6 +111,15 @@ async function rows(database, { limit, archived, query, threadId, turns = false,
     const rollout = columns.some(item => item.name === 'rollout_path') ? ', substr(rollout_path, 1, 4097) AS rollout_path' : '';
     const nativeSource = columns.some(item => item.name === 'source')
       ? ', substr(source, 1, 8193) AS native_source' : '';
+    // Orbit reads only optional index columns. Never return the opening text or
+    // group by a prefix, a display title, or a credential-redacted excerpt.
+    const has = name => groupPrompt && columns.some(column => column.name === name);
+    const orbit = [
+      has('model') && ', substr(model, 1, 161) AS model',
+      has('tokens_used') && ', CASE WHEN typeof(tokens_used) = \'integer\' AND tokens_used BETWEEN 1 AND 9007199254740991 THEN tokens_used END AS tokens_used',
+      has('first_user_message') && `, CASE WHEN typeof(first_user_message) = 'text'
+        AND length(CAST(first_user_message AS BLOB)) BETWEEN 1 AND 16384 THEN CAST(first_user_message AS BLOB) END AS opening`,
+    ].filter(Boolean).join('');
     const clauses = threadId ? ['id = ?'] : archived ? [] : ['archived = 0'];
     const params = threadId ? [threadId] : [];
     if (query) {
@@ -121,11 +130,16 @@ async function rows(database, { limit, archived, query, threadId, turns = false,
       clauses.push('(instr(xfx_fold(title), ?) > 0 OR instr(xfx_fold(cwd), ?) > 0)');
       params.push(fold(query), fold(query));
     }
-    const statement = db.prepare(`SELECT substr(id, 1, 37) AS id, substr(cwd, 1, 4097) AS cwd, substr(title, 1, 501) AS title, created_at, updated_at, archived${rollout}${nativeSource} FROM threads${clauses.length ? ` WHERE ${clauses.join(' AND ')}` : ''} ORDER BY updated_at DESC, created_at DESC, id ASC${acceptRow ? '' : ' LIMIT ?'}`);
+    const statement = db.prepare(`SELECT substr(id, 1, 37) AS id, substr(cwd, 1, 4097) AS cwd, substr(title, 1, 501) AS title, created_at, updated_at, archived${rollout}${nativeSource}${orbit} FROM threads${clauses.length ? ` WHERE ${clauses.join(' AND ')}` : ''} ORDER BY updated_at DESC, created_at DESC, id ASC${acceptRow ? '' : ' LIMIT ?'}`);
     const result = [];
     const arguments_ = acceptRow ? params : [...params, threadId ? 1 : limit + 1];
     for (const row of statement.iterate(...arguments_)) {
-      if (!acceptRow || await acceptRow(row)) result.push(row);
+      if (acceptRow && !await acceptRow(row)) continue;
+      if (row.opening) {
+        row.promptGroup = groupPrompt(row.opening);
+        delete row.opening;
+      }
+      result.push(row);
       if (result.length >= (threadId ? 1 : limit + 1)) break;
     }
     if (turns && threadId && nativeSource) for (const row of result) {
@@ -201,6 +215,9 @@ async function entry(row, source) {
   const rolloutPath = await safeRolloutPath(source.home, row.rollout_path);
   const indexSource = ['cli', 'vscode', 'exec'].includes(row.native_source) ? row.native_source : undefined;
   return { id: row.id, profileId: source.profileId, profileName: source.profileName, environmentId: source.environmentId,
+    ...(row.promptGroup ? { promptGroup: row.promptGroup } : {}),
+    ...(row.tokens_used ? { tokens: row.tokens_used } : {}),
+    ...(typeof row.model === 'string' && row.model.length <= 160 ? { model: row.model } : {}),
     home: source.home, cwd: row.cwd, ...title, createdAt: timestamp(row.created_at), updatedAt: timestamp(row.updated_at),
     archived: row.archived === 1, ...(rolloutPath ? { rolloutPath } : {}), ...(indexSource ? { indexSource } : {}), source: 'native-codex-state_5' };
 }
@@ -211,14 +228,14 @@ function report(home) {
 }
 
 /** List thread metadata from explicitly bound homes only. */
-export async function listHistory(store, { profile, query, limit = 50, archived = false, defaultUserHome = homedir(), client } = {}) {
+export async function listHistory(store, { profile, query, limit = 50, archived = false, defaultUserHome = homedir(), client, groupPrompt } = {}) {
   const maximum = boundedLimit(limit), needle = boundedQuery(query);
   if (client !== undefined && !['cli', 'desktop', 'unknown'].includes(client)) throw new Error('Choose a recorded session client');
   if (typeof archived !== 'boolean') throw new Error('History archived must be true or false');
   const data = await store.read();
   const profiles = profile === undefined ? data.profiles
     : [typeof profile === 'string' && profile.toLowerCase() === 'default' ? { id: 'default', name: 'Default' } : find(data, profile)];
-  const homes = await Promise.all(profiles.map(item => oneHome(store, item, { limit: maximum, archived, query: needle, client }, defaultUserHome)));
+  const homes = await Promise.all(profiles.map(item => oneHome(store, item, { limit: maximum, archived, query: needle, client, groupPrompt }, defaultUserHome)));
   const grouped = await Promise.all(homes.map(async home => ({ home, entries: home.status === 'ready' ? await Promise.all(home.rows.map(row => entry(row, home))) : [] })));
   for (const group of grouped) {
     if (group.home.status === 'ready' && group.entries.some(item => item === null)) {
@@ -231,12 +248,12 @@ export async function listHistory(store, { profile, query, limit = 50, archived 
 }
 
 /** Resolve an exact thread ID in one named source; IDs are never deduplicated across homes. */
-export async function findHistory(store, profileNameOrId, threadId, { turns = false, defaultUserHome = homedir() } = {}) {
+export async function findHistory(store, profileNameOrId, threadId, { turns = false, defaultUserHome = homedir(), groupPrompt } = {}) {
   if (!uuid.test(threadId ?? '')) throw new Error('Invalid native thread ID');
   const data = await store.read();
   const profile = typeof profileNameOrId === 'string' && profileNameOrId.toLowerCase() === 'default'
     ? { id: 'default', name: 'Default' } : find(data, profileNameOrId);
-  const home = await oneHome(store, profile, { limit: 1, archived: true, query: null, threadId, turns }, defaultUserHome);
+  const home = await oneHome(store, profile, { limit: 1, archived: true, query: null, threadId, turns, groupPrompt }, defaultUserHome);
   const found = home.status === 'ready' ? home.rows.find(row => row.id === threadId) : undefined;
   const result = found ? await entry(found, home) : null;
   if (found && !result) { home.status = 'partial'; home.reason = 'Some native history metadata rows are malformed.'; }

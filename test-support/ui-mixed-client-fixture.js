@@ -5,6 +5,7 @@ import { userInfo } from 'node:os';
 import { join } from 'node:path';
 import { inspectClaudeExecutable, resolveClaudeProfile } from '../src/claude-profile.js';
 import { copilotAccountRoute, inspectCopilotExecutable, resolveCopilotProfile } from '../src/copilot-profile.js';
+import { fixtureCopilotRuntime } from './copilot-fixture-runtime.js';
 import { create } from '../src/profiles.js';
 import { createEngineProvider } from '../src/ui-engine.js';
 import { startUiServer } from '../src/ui-server.js';
@@ -77,9 +78,11 @@ export async function createMixedClientFixture() {
         return profile;
       },
     };
-    const context = { terminalEnvironment, profileResolvers };
+    const copilotRuntime = fixtureCopilotRuntime(fixtureHome);
+    const context = { terminalEnvironment, profileResolvers, clientRuntimes: { copilot: copilotRuntime } };
     provider = createEngineProvider({ store: base.store, reportsRoot: base.reportsRoot, defaultUserHome: fixtureHome,
-      runContext: context, catalogContext: context, reviewContext: context,
+      copilotRuntime, runContext: context, reviewContext: context,
+      catalogContext: { ...context, discoveries: { copilot: copilotRuntime.discover } },
       lockOptions: { lockPath: join(base.root, 'mixed-operation.lock'), concurrentLockPath: join(base.root, 'mixed-desktop.lock') } });
     server = await startUiServer({ provider, staticRoot: join(process.cwd(), 'dist/ui') });
     return { ...base, url: server.launchUrl, origin: server.origin, provider, profiles, copilotConfig, transcript,

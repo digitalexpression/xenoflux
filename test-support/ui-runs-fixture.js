@@ -20,7 +20,7 @@ const execFile = promisify(execFileCallback);
  * reservations, and persisted reports. Only Codex capture and child processes
  * are replaced so no native client, model call, or user repository is touched.
  *
- * Modes: { capture: 'success' | 'partial' | 'delayed' | 'crash' | 'sandbox-unavailable' | 'sandbox-error-with-turn', check: 'pass' | 'fail' | 'output',
+ * Modes: { capture: 'success' | 'partial' | 'unconfirmed-child' | 'delayed' | 'crash' | 'sandbox-unavailable' | 'sandbox-error-with-turn', check: 'pass' | 'fail' | 'output',
  * staleCommit: boolean }. Delayed capture waits for cancellation. The fixture's
  * `releaseCapture(profileName)` also lets a test resume one side deterministically.
  */
@@ -30,7 +30,7 @@ export async function createUiRunsFixture({
 } = {}) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'xfx-ui-runs-')));
   let server, provider;
-  const calls = { captures: [], checks: [], catalogs: [] };
+  const calls = { captures: [], checks: [], checkTimeouts: [], catalogs: [] };
   const delayedCaptures = new Set();
   const releaseRequested = new Set();
   try {
@@ -137,17 +137,25 @@ trust_level = "trusted"
         await writeFile(path, '# Updated disposable U3 project\n');
         run.artifacts = [{ kind: 'recorded-file-change', path, status: 'update', agentId: threadId, turnId: 'fixture-turn', sourceLine: 8 }];
       }
-      await input.onTaskEnd?.({ at: new Date().toISOString(), run, complete: true });
-      await input.onSession?.(run, { status: 'ready' });
+      const childUnconfirmed = mode.capture === 'unconfirmed-child' && input.profile.profileName === 'strict-review';
+      if (childUnconfirmed) {
+        run.status = 'partial';
+        run.coverage.agents = 'partial';
+        run.warnings = ['linked-child-incomplete'];
+        run.agents.push({ id: 'fixture-child', parentId: threadId, depth: 1, terminal: false });
+      }
+      const status = mode.capture === 'partial' || childUnconfirmed ? 'partial' : 'ready';
+      await input.onTaskEnd?.({ at: new Date().toISOString(), run, complete: !childUnconfirmed });
+      await input.onSession?.(run, { status });
       const errors = mode.capture === 'sandbox-error-with-turn'
         ? [{ code: 'startup-command-sandbox-unavailable', message: 'PRIVATE RAW STARTUP DETAIL' }] : [];
       return { process: { status: 'exited', exitCode: 0, elapsedMs: 5, pid: 4000,
         processIdentity: null, shutdown: { groupTerminated: true }, output: { bytes: 0, truncated: false } },
-        run, capture: { status: mode.capture === 'partial' ? 'partial' : 'ready', capabilities: { skillsList: 'available' }, errors },
+        run, capture: { status, capabilities: { skillsList: 'available' }, errors },
         capabilities: { appServerV2: 'available', skillsList: 'available' } };
     };
     const runProcess = async options => {
-      if (options.args?.length) calls.checks.push(options.args);
+      if (options.args?.length) { calls.checks.push(options.args); calls.checkTimeouts.push(options.timeoutMs); }
       await options.onSpawn?.({ pid: 5000 + calls.checks.length,
         processIdentity: { pid: 5000, started: 'fixture', command: 'fixture-check', host: 'test' } });
       const failed = mode.check === 'fail' && options.args?.at(-1) === 'true';

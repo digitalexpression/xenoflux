@@ -7,6 +7,23 @@ import { captureAuditWorkspacePatch } from '../src/audit-workspace-patch.js';
 import { compareAuditResourceDetails } from '../src/audit-profile-diff.js';
 import { bookingLedgerPair } from '../test-support/audit-explanation/booking-ledger.js';
 
+test('decision summary keeps attributable differences and omits repository-specific and unobservable rules', () => {
+  const pair = bookingLedgerPair();
+  for (const [index, run] of pair.entries()) {
+    run.events = [{ kind: 'command-execution', agentId: run.agents[0].id,
+      turnId: run.turns[0].turnId, sourceLine: index ? 18 : 4, metadata: { operation: 'read', status: 'completed' } }];
+  }
+  const original = structuredClone(pair);
+  const result = presentComparison(compareAuditRuns(...pair)).behaviorFindings;
+  const ordering = result.find(finding => finding.title === 'Read and edit order');
+  assert.ok(ordering, JSON.stringify(result));
+  assert.deepEqual(ordering.cells.map(cell => cell.steps.some(step => step.text.startsWith('Read a file'))), [true, true]);
+  assert.deepEqual(ordering.cells.map(cell => cell.steps.find(step => step.text.startsWith('Read a file')).sourceLine), [4, 18]);
+  assert.deepEqual(ordering.cells.map(cell => cell.steps.map(step => step.sourceLine)), [[4, 12], [14, 18]]);
+  assert.equal(result.some(finding => /Named|final.diff|visible verification/i.test(finding.title)), false);
+  assert.deepEqual(pair, original);
+});
+
 test('comparison limits distinguish observed skill receipts from exhaustive skill use', () => {
   const pair = bookingLedgerPair();
   for (const run of pair) run.coverage = { ...run.coverage, skills: 'partial',

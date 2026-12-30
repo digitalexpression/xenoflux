@@ -33,7 +33,7 @@ export function presentSessionControls(run) {
     }),
     ...list(settings.observed?.turns).map(turn => ({ agentId: turn.threadId ?? null, turnId: turn.turnId ?? null,
       model: text(turn.model), effort: text(turn.reasoningEffort), recordedAt: null, sourceLine: turn.sourceLine ?? null,
-      source: text(settings.observed.source) ?? 'Native settings observation' })),
+      source: text(turn.source) ?? text(settings.observed.source) ?? 'Native settings observation' })),
   ];
   return { settings: settingsRows, turns };
 }

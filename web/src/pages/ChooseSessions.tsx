@@ -1,3 +1,4 @@
+import { ArrowLeftRight, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useSearchParams } from 'react-router';
 import { ApiError, apiGet, apiPost } from '@/api/client';
@@ -7,10 +8,13 @@ import { Disclosure } from '@/components/controls';
 import { Loading, LoadError, Page, PageTitle, useInfo } from '@/components/layout';
 import { ErrorPanel, InfoNotice, SimulatedNote } from '@/components/notices';
 import { SideText } from '@/components/profile';
+import { Mark, VendorIcon } from '@/components/session-reader';
+import { suggestPairs, timeOf, vendorOf, vendors } from '@/lib/session-search';
+import '@/styles/sessions.css';
 import { SessionFilters, useSessionFilters } from '@/components/session-filters';
-import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/cn';
-import { clearTray, swapTray, toggleTray, trayFull, traySide, useTray } from '@/lib/tray';
+import { Button } from '@/components/ui/button';
+import { clearTray, rememberPair, setTrayPair, swapTray, toggleTray, trayFull, traySide, useTray } from '@/lib/tray';
 
 export function ChooseSessions() {
   const info = useInfo();
@@ -83,23 +87,28 @@ export function ChooseSessions() {
         left: left.key, right: right.key, title: left.title, ...(declared ? { sameTask: taskName.trim() } : {}),
         variables: Object.entries(variables).filter(([, on]) => on).map(([name]) => name),
       });
+      rememberPair(result.ref, left, right);
       navigate(`/reports/${encodeURIComponent(result.ref)}`);
       clearTray();
     } catch (reason) { setError(reason instanceof ApiError ? reason.message : String(reason)); setBusy(false); }
   }
 
   const rows = view.data?.sessions ?? [];
+  const first = left ?? right;
+  const anchor = filters.all.find(r => r.key === first?.key) ?? first;
+  const suggestions = full ? [] : anchor ? suggestPairs(anchor,rows).slice(0,5).map(({ candidate,reason }) =>
+    ({ a:left ? anchor : candidate, b:left ? candidate : anchor, reason })) : matchingPairs(rows);
   const selectedHidden = [left, right].some(row => row && !rows.some(result => result.key === row.key));
 
   return (
     <Page current="compare" title="Choose two sessions">
       <PageTitle breadcrumb={[{ label: 'Comparisons', to: '/comparisons' }, { label: 'Compare a task' }, { label: 'Use existing sessions' }]} title="Choose two sessions"
-        subtitle="Choose two recorded Codex sessions. To include Claude Code or Copilot, choose sessions by profile."
-        actions={<Link className="btn" to="/compare/sessions/native">Choose recent sessions by profile</Link>} />
+        actions={<Link className="btn btn-link" to="/compare/sessions/native">Choose recent sessions by profile</Link>} />
       {info?.mode === 'demo' ? <SimulatedNote /> : null}
-      <SessionFilters filters={filters} />
       {view.error ? <LoadError error={view.error} onRetry={view.reload} /> : null}
+      <div className="sx-builder" data-full={full}>
       <section className="panel p-0 overflow-hidden" aria-labelledby="session-list">
+        <SessionFilters filters={filters} />
         <div className="panel-head flex flex-wrap justify-between gap-2" style={{ borderRadius: 0 }}>
           <h2 id="session-list" className="text-ui font-semibold">{view.data ? `${rows.length} ${rows.length === 1 ? 'session' : 'sessions'}${view.data.truncated ? ' (more are available; narrow the search)' : ''}` : 'Sessions'}</h2>
           <span id="limit-reason" className="text-ui" role="status">{full
@@ -127,17 +136,16 @@ export function ChooseSessions() {
                   <input type="checkbox" className="mt-1" checked={Boolean(side)} disabled={disabled} onChange={() => toggleTray(row)}
                     aria-label={`${row.title}, ${row.profile}, ${row.clientText}, ${row.project}, ${row.recordedAt}, ${row.historyText}${side ? `, ${side === 'a' ? 'left' : 'right'} side` : ''}`}
                     aria-describedby={full && !side ? 'limit-reason' : undefined} />
+                  <VendorIcon row={row}/>
                   <span className="flex flex-col gap-1 flex-[1_1_12.5rem] min-w-0">
-                    <span className="font-medium wrap-anywhere">{row.title}</span>
+                    <span className="font-medium wrap-anywhere"><Mark text={row.title} query={filters.query}/></span>
                     <span className="hint">
                       {side ? <SideText side={side}>{row.profile}</SideText> : <span className="font-medium" style={{ color: 'var(--color-text)' }}>{row.profile}</span>}
-                      {` · ${row.clientText} · ${row.project} · ${row.recordedAt} · ${row.turns}`}
+                      {` · ${row.clientText} · S${filters.all.indexOf(row)+1} · ${timeOf(row)}`}
+                      <br/>{row.project} · {row.historyText}{row.turns && ' · '+row.turns}
                     </span>
                   </span>
-                  <span className="flex flex-wrap gap-2 items-center">
-                    {side ? <span className={cn('chip text-meta font-semibold py-0', side === 'a' ? 'chip-a side-a' : 'chip-b side-b')}><span className="chip-dot" aria-hidden="true" />{side === 'a' ? 'Left' : 'Right'}</span> : null}
-                    <span className={cn('badge', row.history === 'complete' ? 'badge-same' : 'badge-cannot')}>{row.historyText}</span>
-                  </span>
+                  {side && <SideText side={side}>{side === 'a' ? 'Left' : 'Right'}</SideText>}
                 </label>
               </li>
             );
@@ -146,32 +154,27 @@ export function ChooseSessions() {
       </section>
 
       <section className="panel flex flex-col gap-4" aria-labelledby="your-comparison">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 id="your-comparison" className="text-heading">Your comparison</h2>
-          <Button disabled={!full || busy} onClick={swapTray}>Swap sides</Button>
-        </div>
-        <div className="grid gap-3" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(min(260px, 100%), 1fr))' }}>
+        <h2 id="your-comparison" className="text-body font-semibold">Your comparison</h2>
+        <div>
           {(['a', 'b'] as const).map(side => {
             const row = side === 'a' ? left : right;
             const label = side === 'a' ? 'Left' : 'Right';
             return (
-              <div key={side} className={cn('rounded-control px-4 py-3 flex flex-col gap-0.5', row ? (side === 'a' ? 'edge-a' : 'edge-b') : '')}
-                style={row ? { border: `1px solid var(--color-side-${side})` } : { border: '1px dashed var(--color-control-border)' }}>
-                <span className="meta font-semibold">{label}</span>
-                {row ? <SideText side={side}>{row.profile}</SideText> : <span className="font-semibold muted">Not chosen yet</span>}
-                <span className="text-ui wrap-anywhere">{row ? row.title : 'Tick a session in the list'}</span>
+              <div key={side} className="sx-line sx-pair">
+                <span className={'chip chip-'+side+' side-'+side}>{side.toUpperCase()}</span>
                 {row ? <>
-                  <span className="meta wrap-anywhere">{row.clientText} · {row.project} · {row.recordedAt}</span>
-                  <Button variant="ghost-link" className="self-start" disabled={busy}
+                  <span className="text-ui wrap-anywhere grow"><b>{row.title}</b><br/>
+                    <SideText side={side}>{row.profile}</SideText> · {vendors[vendorOf(row)]}
+                    <span className="meta block">{row.project} · {timeOf(row)}</span></span>
+                  <Button size="icon" variant="ghost-link" disabled={busy}
                     onClick={() => { toggleTray(row); filters.searchRef.current?.focus(); }}
-                    aria-label={`Remove from ${label} · ${row.title} (${row.profile})`}>Remove from {label}</Button>
-                </> : null}
+                    aria-label={`Remove from ${label} · ${row.title} (${row.profile})`}><X/></Button>
+                </> : <span className="text-ui">Choose a session for {label}</span>}
               </div>
             );
           })}
         </div>
         {selectedHidden ? <p className="hint">Selections outside the current results stay in the comparison.</p> : null}
-        <p className="hint">The first session you tick goes on the left. The report keeps this order.</p>
 
         {full ? (
           <div className="flex flex-col gap-3">
@@ -209,11 +212,22 @@ export function ChooseSessions() {
         ) : <p className="hint">Tick two sessions in the list. They can be from different profiles or clients, or the same profile.</p>}
         {error ? <ErrorPanel title="Not compared yet">{error}</ErrorPanel> : null}
         <div className="flex flex-wrap items-center gap-3">
-          <Button variant="primary" disabled={!full} busy={busy} busyLabel="Comparing sessions…" onClick={() => void compare()}
+          <Button size="icon" variant="ghost-link" title="Swap sides" aria-label="Swap sides" disabled={!full || busy} onClick={swapTray}><ArrowLeftRight/></Button>
+          <Button className="ml-auto" variant="primary" disabled={!full} busy={busy} busyLabel="Comparing sessions…" onClick={() => void compare()}
             aria-describedby={!full ? 'compare-reason' : undefined}>Compare sessions</Button>
-          <span id="compare-reason" className="hint">{full ? 'Reads recorded history only. Nothing is started or resumed.' : 'Choose two sessions first.'}</span>
+          <span id="compare-reason" className={full ? "hint w-full" : "sr-only"}>{full ? 'Reads recorded history only. Nothing is started or resumed.' : 'Choose two sessions first.'}</span>
         </div>
+        {full && <Button variant="ghost-link" disabled={busy} onClick={clearTray}>Clear pair</Button>}
+        {!!suggestions.length && <>
+          <h3 className="font-semibold">{first ? 'Related sessions' : 'Matching prompts'}</h3>
+          {suggestions.map(({ a,b,reason }) => <button key={a.key+'|'+b.key} className="sx-option"
+            onClick={() => setTrayPair(a,b)}>
+            <VendorIcon row={left ? b : a}/><span>{vendors[vendorOf(a)]} · {a.profile} → {vendors[vendorOf(b)]} · {b.profile}
+              <small>{reason} · {left ? b.title : a.title}<br/>{timeOf(a)} → {timeOf(b)}</small></span>
+          </button>)}
+        </>}
       </section>
+      </div>
     </Page>
   );
 }
@@ -228,4 +242,17 @@ function AssociationBox({ view }: { view: AssociationView }) {
       <span className="text-ui">{view.text}</span>
     </div>
   );
+}
+
+function matchingPairs(rows: SessionRow[]) {
+  const groups = new Map<string,SessionRow>();
+  const pairs = [];
+  for (const row of rows) {
+    if (!row.promptGroup) continue;
+    const a = groups.get(row.promptGroup);
+    if (a) pairs.push({ a, b:row, reason:'Same recorded prompt' });
+    else groups.set(row.promptGroup,row);
+    if (pairs.length === 5) break;
+  }
+  return pairs;
 }
