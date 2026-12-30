@@ -495,6 +495,7 @@ export function createClaudeRuntime({ loadQuery = sdkQuery, processOwner = ownCl
     capture.status = run.status = initialized ? 'partial' : 'unavailable';
     run.reason = errors[0]?.message ?? (!shutdown ? 'Claude shutdown could not be confirmed' : !complete && sent ? 'Claude did not complete the task' : null);
     run.metrics.wallMs = process.elapsedMs;
+    if (sent) capture.promptDelivery = resultPromptMatched ? 'prompt-acknowledged' : 'sent';
     if (sessionObserved) {
       capture.nativeReference = { sessionId, turnId: decoder.turnId };
       capture.settingsEvidence.observed = { source: 'claude-assistant/result', model: observedModel, reasoningEffort: result?.reasoningEffort ?? null };

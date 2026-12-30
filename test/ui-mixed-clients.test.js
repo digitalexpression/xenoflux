@@ -63,6 +63,7 @@ test('all six pairs run native fixture streams on the pinned input and reopen bo
   for (const [index, a] of clients.entries()) for (const b of clients.slice(index)) {
     await t.test(a + ' / ' + b, async () => {
       const input = runInput(app, a, b);
+      if (a === 'claude-code' && b === 'copilot') input.temporary = { a: { workflow: 'solo' } };
       if (a === 'codex' && b === 'codex') input.execution = { a: { permissionMode: 'read-only' }, b: { permissionMode: 'workspace-write' } };
       const { id } = await start(app, input);
       const done = await waitFor(() => app.request('/api/runs/' + id), terminal);
@@ -89,6 +90,10 @@ test('all six pairs run native fixture streams on the pinned input and reopen bo
       }
       const { text, view: reopened } = await exportAndReopen(app, 'e.' + id);
       assert.deepEqual([reopened.a, reopened.b], [report.a, report.b]);
+      if (input.temporary) {
+        assert.equal(reopened.sessionControls.rows.find(row => row.id === 'temporary-delivery').a, 'Task prompt acknowledged');
+        assert.equal(reopened.sessionControls.rows.find(row => row.id === 'temporary-sent').a, 'Included in task');
+      }
       assert.deepEqual(reopened.verification.rows, report.verification.rows);
       const exported = JSON.parse(text);
       assert.deepEqual([exported.left.clientIdentity.client, exported.right.clientIdentity.client], [a, b]);

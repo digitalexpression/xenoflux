@@ -6,10 +6,11 @@ import { lstat, readdir, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { exists, privateDirectory, readJSON, record } from './metadata.js';
 import { listHomes } from './homes.js';
+import { taskWithTemporaryGuidance } from './audit-temporary.js';
 import { validateAuditSpec } from './audit-spec.js';
 import { previewAuditExperiment, runAuditExperiment } from './audit-runner.js';
 import { resolveAuditRepositoryCommit } from './audit-workspace.js';
-import { resolveAuditExecutionProfile, snapshotAuditProfileSettings, compareAuditProfileSettings, observeAuditProfileAccess } from './audit-profile.js';
+import { resolveAuditExecutionProfile, snapshotAuditProfileSettings, compareAuditProfileSettings, auditSettingsIdentity, observeAuditProfileAccess } from './audit-profile.js';
 import { readAuditRecord } from './audit-experiment-store.js';
 import { showAuditRecord, recoverAuditExperiment } from './audit-experiment.js';
 import { nativeLimitReached } from './audit-presentation.js';
@@ -23,6 +24,7 @@ import { withProfileOperation } from './desktop-instances.js';
 import { inspectComparisonProjectTrust, applyComparisonProjectTrust } from './comparison-project-trust.js';
 
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const taskSettings = snapshot => auditSettingsIdentity(snapshot, { forTaskReuse: true });
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const errorText = reason => reason instanceof Error ? reason.message : String(reason);
 const minutes = value => value === null ? 'No time cap' : Number.isFinite(value) ? `${Math.ceil(value / 60000)} min` : 'not recorded';
@@ -42,11 +44,12 @@ function requestFileRules(request) {
   return { rules, taskContract: rules.length ? { id: 'ui-task', editableFiles, ...(lines ? { editableFileGlobs } : {}) } : undefined };
 }
 
+const CRITERIA = '\n\nAcceptance criteria:\n';
 /** The exact text both agents receive and the private record keeps. */
 export function requestTask({ task, criteria }) {
   if (criteria !== undefined && typeof criteria !== 'string') throw new Error('Enter acceptance criteria as text.');
   if (typeof task !== 'string' || !task.trim()) throw new Error('Describe the task first.');
-  return criteria?.trim() ? `${task.trimEnd()}\n\nAcceptance criteria:\n${criteria.trim()}` : task;
+  return criteria?.trim() ? `${task.trimEnd()}${CRITERIA}${criteria.trim()}` : task;
 }
 
 export function commandTimeoutMs(value = 1) {
@@ -54,12 +57,15 @@ export function commandTimeoutMs(value = 1) {
   return value * 60000;
 }
 
-function requestSpec(request) {
+export function requestSpec(request) {
   if (!request || typeof request !== 'object' || Array.isArray(request)) throw new Error('Describe the task first.');
   if (request.fileRulesFormat !== undefined && request.fileRulesFormat !== 'lines') throw new Error('Enter one file path or wildcard pattern per line.');
   const advanced = request.advanced ?? {};
   if (Object.hasOwn(advanced, 'sandbox')) throw new Error('Choose permission mode on each comparison side.');
-  const execution = request.execution, clients = request.clients;
+  const { execution, clients, temporary } = request;
+  if (temporary !== undefined && (!temporary || typeof temporary !== 'object' || Array.isArray(temporary)
+    || Object.keys(temporary).some(key => !['a', 'b'].includes(key))))
+    throw new Error('Choose temporary changes for comparison sides A and B.');
   if (clients !== undefined && (!clients || typeof clients !== 'object' || Array.isArray(clients)
     || Object.entries(clients).some(([side, client]) => !['a', 'b'].includes(side) || !['codex', 'claude-code', 'copilot'].includes(client))))
     throw new Error('Choose a supported native client for each side');
@@ -78,6 +84,7 @@ function requestSpec(request) {
   const { rules, taskContract } = requestFileRules(request);
   const spec = validateAuditSpec({ schemaVersion: 1, repository: request.repository, revision: request.commit,
     task: requestTask(request), profiles: ['a', 'b'].map(sideId => ({ name: request[sideId], sideId,
+      ...(temporary && Object.hasOwn(temporary, sideId) ? { temporary: temporary[sideId] } : {}),
       ...(clients?.[sideId] ? { client: clients[sideId] } : {}),
       ...(advanced.program && (!clients?.[sideId] || clients[sideId] === 'codex') ? { executable: advanced.program } : {}), execution: execution && Object.hasOwn(execution, sideId) ? execution[sideId] : defaultExecution })),
     limits: { runMs, ...(runMs === null ? { experimentMs: null } : {}), outputBytes: (advanced.outputMiB ?? 8) * 1024 * 1024, maxRuns: 2 },
@@ -89,6 +96,42 @@ function requestSpec(request) {
     allowIncompleteCapture: true, taskContract });
   return { spec, files: rules.join('\n') };
 }
+
+/** Rebuild the editable form from a frozen spec, so a retry needs no second copy of the inputs. */
+export function requestFromSpec(spec, text = spec.task, criteriaOffset) {
+  // Older receipts kept only the composed prompt.
+  const at = criteriaOffset === undefined ? text.lastIndexOf(CRITERIA)
+    : Number.isSafeInteger(criteriaOffset) && text.startsWith(CRITERIA, criteriaOffset) ? criteriaOffset : -1;
+  const split = at < 0 ? null : { task: text.slice(0, at), criteria: text.slice(at + CRITERIA.length) };
+  const { task, criteria } = split && split.task.trim() && split.criteria.trim() && requestTask(split) === text ? split : { task: text, criteria: '' };
+  const command = ({ name, argv }) => {
+    if (argv.length !== 3 || argv[0] !== '/bin/sh' || argv[1] !== '-lc')
+      throw new UiError(422, `The saved command “${name}” cannot be edited here. Its original record is unchanged.`, 'task-inputs-unsupported');
+    return { name, command: argv[2] };
+  };
+  const commandMinutes = commands => Math.max(1, ...commands.map(({ timeoutMs }) => Math.ceil(timeoutMs / 60000)));
+  const [a, b] = ['a', 'b'].map((side, index) => spec.profiles.find(profile => profile.sideId === side) ?? spec.profiles[index]);
+  const named = profile => profile.client && profile.client !== 'codex' ? profile.client : null;
+  const clients = { ...(named(a) ? { a: a.client } : {}), ...(named(b) ? { b: b.client } : {}) };
+  const temporary = { ...(a.temporary ? { a: a.temporary } : {}), ...(b.temporary ? { b: b.temporary } : {}) };
+  const { editableFiles = [], editableFileGlobs } = spec.taskContract ?? {};
+  return { task, criteria, files: [...editableFiles, ...(editableFileGlobs ?? [])].join('\n'),
+    // Rules saved without wildcard support keep their literal meaning.
+    ...(!spec.taskContract || editableFileGlobs ? { fileRulesFormat: 'lines' } : {}),
+    a: a.name, b: b.name, ...(Object.keys(clients).length ? { clients } : {}),
+    execution: { a: { ...a.execution }, b: { ...b.execution } }, ...(Object.keys(temporary).length ? { temporary } : {}),
+    repository: spec.repository, commit: spec.revision, checks: spec.checks.map(command),
+    advanced: { timeMinutes: spec.limits.runMs === null ? null : spec.limits.runMs / 60000, outputMiB: spec.limits.outputBytes / 1024 / 1024,
+      program: a.executable ?? b.executable ?? '', setup: spec.setup.map(command),
+      setupTimeoutMinutes: commandMinutes(spec.setup), checkTimeoutMinutes: commandMinutes(spec.checks),
+      networkAccess: spec.networkAccess ?? false, autonomous: spec.autonomous === true,
+      ...(spec.approvalsReviewer ? { approvalsReviewer: spec.approvalsReviewer } : {}) } };
+}
+
+const temporaryNote = temporary => temporary && ['This run only:',
+  ...(temporary.workflow ? [`${temporary.workflow} workflow guidance.`] : []),
+  ...(temporary.outputMode ? [`${temporary.outputMode} command output.`] : []),
+  ...(temporary.instructions ? ['Extra instructions included.'] : [])].join(' ');
 
 const defaultLabel = profile => ({ 'claude-code': 'Claude Code Default', copilot: 'Copilot CLI Default' }[profile.client] ?? 'Codex Default');
 const profileLabel = (profile, profiles) => profile.profileName === 'Default'
@@ -106,6 +149,7 @@ export function createUiRuns({ store, defaultUserHome, context = {}, admission }
   const snapshot = context.snapshotSettings ?? snapshotAuditProfileSettings;
   const compareSettings = context.compareSettings ?? compareAuditProfileSettings;
   const observeAccess = context.observeAccess ?? observeAuditProfileAccess;
+  const setupFile = id => join(root, `${id}.setup.json`);
   const boundedSet = (map, key, value) => { map.set(key, value); while (map.size > 30) map.delete(map.keys().next().value); };
 
   async function receipt(id) {
@@ -157,7 +201,44 @@ export function createUiRuns({ store, defaultUserHome, context = {}, admission }
         }
       }
     }
-    return { preview, profiles, snapshots, trust };
+    return { preview, profiles, snapshots, resolved, trust };
+  }
+
+  /** Read-only setup identity, used later to show that a profile changed. Starts no client. */
+  async function setupState(repository, selections) {
+    return Promise.all(selections.map(async ({ sideId, ...selection }) => {
+      try {
+        const profile = await baseContext.resolveProfile(store, selection, { repository, allowUntrustedRepository: true, probe: async () => null });
+        return { sideId, profileId: profile.profileId, settings: taskSettings(await snapshot(profile)) };
+      } catch { return { sideId, profileId: null, settings: null }; }
+    }));
+  }
+  async function saveSetupState(id, { spec, origin, criteriaOffset }, { resolved, snapshots, trust, preview }) {
+    const trusted = new Set(trust.filter(({ plan }) => plan.status === 'needs-trust').map(({ profile }) => profile.reservationRoot));
+    const profiles = await Promise.all(resolved.map(async (profile, index) => ({ sideId: spec.profiles[index].sideId, profileId: profile.profileId,
+      // Start may have just added project trust; that is not later drift.
+      settings: taskSettings(trusted.has(profile.reservationRoot) ? await snapshot(profile) : snapshots[index]) })));
+    await record(setupFile(id), { schemaVersion: 1, profiles, criteriaOffset });
+    if (origin?.task && trusted.size) await context.refreshTaskTrust?.(origin.task, preview.baseline.repository,
+      profiles.flatMap((row, index) => trusted.has(resolved[index].reservationRoot)
+        ? [{ ...row, before: taskSettings(snapshots[index]) }] : []));
+  }
+
+  /** An unavailable saved task cannot invalidate inputs already restored into the form. */
+  async function requestOrigin({ run: runId, task } = {}) {
+    if (runId !== undefined) await receipt(runId);
+    if (task !== undefined) {
+      if (typeof task?.id !== 'string' || !UUID.test(task.id) || !Number.isSafeInteger(task.revision) || task.revision < 1)
+        throw new UiError(400, 'Choose a saved task.', 'invalid-task');
+      try {
+        const saved = await context.readTask?.(task.id);
+        if (!saved || saved.revision < task.revision) task = undefined;
+      } catch (error) {
+        if (!['task-read-failed', 'task-missing'].includes(error.code)) throw error;
+        task = undefined;
+      }
+    }
+    return runId || task ? { ...(runId ? { run: runId } : {}), ...(task ? { task: { id: task.id, revision: task.revision } } : {}) } : undefined;
   }
 
   async function applyTrust({ preview, trust }, signal) {
@@ -249,9 +330,11 @@ export function createUiRuns({ store, defaultUserHome, context = {}, admission }
     try { prepared = requestSpec(request); }
     catch (error) { throw new UiError(400, errorText(error), 'invalid-run'); }
     const { spec, files } = prepared;
+    const origin = await requestOrigin(request.origin ?? {});
     const reviewed = await inspect(spec), { preview } = reviewed;
     const ready = preview.status === 'ready', token = ready ? randomUUID() : null;
-    if (ready) boundedSet(previews, token, { ...reviewed, spec, at: Date.now() });
+    if (ready) boundedSet(previews, token, { ...reviewed, spec, origin, at: Date.now(),
+      criteriaOffset: request.criteria?.trim() ? request.task.trimEnd().length : null });
     const mixed = new Set(preview.profiles.map(profile => profile.client)).size > 1;
     const profileText = profile => `${profile.executable ?? 'Native CLI unavailable'} · ${profile.version ?? 'version not known'} · ${profile.status}${profile.busy ? ' · existing clients stay open' : ''}`;
     return { ready, previewToken: token, blocked: ready ? null : { title: 'This task cannot start yet',
@@ -261,8 +344,13 @@ export function createUiRuns({ store, defaultUserHome, context = {}, admission }
       })),
       summary: `2 parallel model runs · ${minutes(spec.limits.experimentMs)}`, limit: minutes(spec.limits.experimentMs),
       task: spec.task, files,
+      guidance: Object.fromEntries(spec.profiles.flatMap(({ temporary, sideId }) => {
+        const extra = taskWithTemporaryGuidance('', temporary);
+        return extra ? [[sideId, extra]] : [];
+      })),
       ...(spec.approvalsReviewer ? { approvalsReviewer: spec.approvalsReviewer } : {}),
-      runs: preview.profiles.map((profile, index) => ({ side: index ? 'b' : 'a', profile: profileLabel(profile, preview.profiles), text: `${profileText(profile)} · Model: ${spec.profiles[index].execution.model ?? 'profile default'} · Effort: ${spec.profiles[index].execution.reasoningEffort ?? 'profile default'} · Permissions: ${spec.profiles[index].execution.permissionMode ?? ((profile.client ?? 'codex') === 'codex' ? spec.sandbox : 'profile default')} · ${[profile.client, profile.surface, profile.rootMode, profile.executionLocation].filter(Boolean).join(' / ')}` })),
+      runs: preview.profiles.map((profile, index) => ({ side: index ? 'b' : 'a', profile: profileLabel(profile, preview.profiles), text: `${profileText(profile)} · Model: ${spec.profiles[index].execution.model ?? 'profile default'} · Effort: ${spec.profiles[index].execution.reasoningEffort ?? 'profile default'} · Permissions: ${spec.profiles[index].execution.permissionMode ?? ((profile.client ?? 'codex') === 'codex' ? spec.sandbox : 'profile default')} · ${[profile.client, profile.surface, profile.rootMode, profile.executionLocation].filter(Boolean).join(' / ')}`,
+        ...(spec.profiles[index].temporary ? { note: temporaryNote(spec.profiles[index].temporary) } : {}) })),
       where: [preview.baseline?.repository ?? spec.repository, `Pinned commit: ${preview.baseline?.commit ?? 'not available'}`,
         'Each profile starts in a separate checkout of this commit. Uncommitted edits and untracked or ignored files are excluded.',
         'Workspace preparation preserves the source checkout. Task, setup and check commands can have effects outside their copy.'],
@@ -279,6 +367,9 @@ export function createUiRuns({ store, defaultUserHome, context = {}, admission }
           if (profile.client === 'copilot') return `${side} Copilot CLI requests ${network === 'enabled' ? 'outbound network access' : 'an outbound network block'} in its sandbox. Native restrictions apply.`;
           return `${side} Codex uses ${spec.profiles[index].execution.permissionMode ?? spec.sandbox} with network access ${network}.`;
         }),
+        ...(spec.profiles.some(side => side.temporary?.outputMode) ? [
+          'Command output mode sets XFX_OUTPUT_MODE only for the Codex agent shell. It requires a compatible project wrapper. Commands that bypass the wrapper can still produce full output. Setup and verification commands are unchanged.',
+        ] : []),
         ...(mixed ? ['These sides use different native permission rules.'] : []),
         ...(!spec.approvalsReviewer && !spec.autonomous && preview.profiles.some((profile, index) => profile.client && profile.client !== 'codex' && !spec.profiles[index].execution.permissionMode)
           ? ['Inherited permissions can allow native actions without asking. The profile’s effective permission mode is unknown before launch.'] : []),
@@ -308,7 +399,8 @@ export function createUiRuns({ store, defaultUserHome, context = {}, admission }
       if (closing) throw new UiError(409, 'Xenoflux stopped while checking the preview. No task started.', 'stopping');
       await privateDirectory(store.directory, true); await privateDirectory(root, true);
       const entry = { id: token, createdAt: new Date().toISOString(), profiles: reviewed.preview.profiles.map(profile => profileLabel(profile, reviewed.preview.profiles)), sideIds: reviewed.spec.profiles.map(profile => profile.sideId),
-        ...(reviewed.spec.approvalsReviewer ? { approvalsReviewer: reviewed.spec.approvalsReviewer } : {}) };
+        ...(reviewed.spec.approvalsReviewer ? { approvalsReviewer: reviewed.spec.approvalsReviewer } : {}),
+        ...(reviewed.origin ? { origin: reviewed.origin } : {}) };
       try { await writeFile(join(root, `${token}.json`), JSON.stringify(entry) + '\n', { flag: 'wx', mode: 0o600 }); }
       catch (error) { if (error.code === 'EEXIST') return { id: token }; throw error; }
       if (closing) {
@@ -321,7 +413,10 @@ export function createUiRuns({ store, defaultUserHome, context = {}, admission }
       const work = { ...entry, task: reviewed.spec.task, spec: reviewed.spec, controller, done: false, pendingRequests: new Map() };
       active.set(token, work);
       launched = true;
-      work.promise = applyTrust(fresh, controller.signal).then(() => runAuditExperiment(store, { ...reviewed.spec, revision: reviewed.preview.baseline.commit },
+      work.promise = applyTrust(fresh, controller.signal)
+        // Drift detection is optional evidence; failing to save it cannot stop the run.
+        .then(() => saveSetupState(token, reviewed, fresh).catch(() => {}))
+        .then(() => runAuditExperiment(store, { ...reviewed.spec, revision: reviewed.preview.baseline.commit },
         { ...baseContext, experimentId: token, signal: controller.signal,
           onNativeRequest: (legId, side, request, { signal, item }) => {
             if (signal.aborted || controller.signal.aborted) throw new Error('Comparison stopped');
@@ -370,6 +465,29 @@ export function createUiRuns({ store, defaultUserHome, context = {}, admission }
     try { current = await readAuditRecord(store, id); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
     return { saved, current, work };
+  }
+  /** The frozen inputs of one attempt. Reads its record and changes nothing. */
+  async function runInputs(id) {
+    const { saved, current } = await load(checkedId(id));
+    if (!current) throw new UiError(404, 'This attempt stopped before its inputs were saved. Describe the task again.', 'task-inputs-missing');
+    const { spec, task, profiles, baseline, createdAt } = current.record;
+    const setup = await readJSON(setupFile(id)).catch(() => null);
+    return { request: requestFromSpec(spec, task, setup?.criteriaOffset), title: task.trim().split('\n', 1)[0].slice(0, 200), savedAt: createdAt,
+      sourceHead: baseline?.repository?.sourceHead ?? null, origin: { run: saved.id },
+      setup: ['a', 'b'].map((sideId, index) => ({ sideId, profileId: profiles[index]?.profileId ?? null,
+        settings: setup?.profiles?.[index]?.settings ?? null })) };
+  }
+  /** Reports copied out of the app keep their run IDs; use them to find the local attempt. */
+  async function runForSides(ids) {
+    try {
+      const [left, right] = await Promise.all(ids.map(id => readAuditRecord(store, id)));
+      const id = left.record.experimentId;
+      if (!id || id !== right.record.experimentId || ids[0] === ids[1]) return null;
+      const { state } = await readAuditRecord(store, id);
+      if (!same(state.runs.map(run => run.id), ids)) return null;
+      await receipt(id);
+      return id;
+    } catch { return null; }
   }
   async function run({ id }) {
     const { saved, current, work } = await load(id);
@@ -468,7 +586,9 @@ export function createUiRuns({ store, defaultUserHome, context = {}, admission }
       sofar: `${counts} recorded events retained so far. Messages and command output are not shown here.${status === 'finished-partial' ? ' Some evidence could not be captured; see the report’s limits.' : ''}`,
       pendingRequests: live ? [...work.pendingRequests.values()].map(({ legId, side, requestId, request, item }) =>
         ({ legId, side, requestId, method: request.method, params: request.params, item })) : [],
-      reportHref: !live && current && (current.finalized || runRecords.length) ? `/reports/e.${id}` : null, recovery, simulated: false };
+      reportHref: !live && current && (current.finalized || runRecords.length) ? `/reports/e.${id}` : null, recovery,
+      retryHref: !live && current ? `/runs/new?from=e.${id}` : null,
+      ...(saved.origin?.run ? { startedFromHref: `/runs/${saved.origin.run}` } : {}), simulated: false };
   }
   async function respondRun({ id, requestId, response }) {
     checkedId(id);
@@ -542,5 +662,5 @@ export function createUiRuns({ store, defaultUserHome, context = {}, admission }
   }
   // Only the private implementation review can request the original instructions.
   const reviewTaskText = async id => (await load(id)).current?.record?.task;
-  return { runOptions, runPreview, startRun, run, respondRun, cancelRun, recoverRun, comparison, reviewTaskText, activeJobs, activeRun, recent, close };
+  return { runOptions, runPreview, startRun, run, runInputs, runForSides, setupState, respondRun, cancelRun, recoverRun, comparison, reviewTaskText, activeJobs, activeRun, recent, close };
 }

@@ -37,6 +37,13 @@ test('keeps per-field baselines across missing data and flags malformed or incon
   assert.equal(assessed.byAgent['agent-b'].fields.total.outputTokens.invalid, 1);
 });
 
+test('a repeated earlier cumulative snapshot cannot hide a counter regression', () => {
+  const snapshot = inputTokens => normalizeUsageSnapshot({ agentId: 'root', turnId: 'turn-a',
+    source: 'thread/tokenUsage/updated', total: { inputTokens } });
+  const sequence = assessUsageSequence([snapshot(8), snapshot(8), snapshot(12), snapshot(8)]);
+  assert.deepEqual(sequence.observations.map(row => row.disposition), ['accepted', 'duplicate', 'accepted', 'regressed']);
+});
+
 const contract = nativeUsageAccounting('0.163.0-alpha.10.2');
 const counters = (inputTokens, outputTokens, cachedInputTokens = 0, reasoningOutputTokens = 0,
   cacheWriteInputTokens = 0) => ({ inputTokens, outputTokens, cachedInputTokens, reasoningOutputTokens,

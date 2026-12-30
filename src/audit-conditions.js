@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { auditQualityFingerprint } from './audit-quality.js';
+import { auditTemporaryRequest } from './audit-temporary.js';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const label = value => typeof value === 'string' && value.length <= 160
@@ -24,6 +25,7 @@ export function buildAuditComparisonConditions({ spec, baseline, profile, profil
     ...(sharedProfileOverlap ? { sharedProfileOverlap: true } : {}),
     ...(profile?.sideId ? { sideId: profile.sideId } : {}),
     ...(profile?.execution ? { requestedExecution: profile.execution } : {}),
+    ...(profile?.temporary ? { requestedTemporary: auditTemporaryRequest(profile.temporary) } : {}),
     setupFingerprint: digest(profile?.nativeConfig === undefined ? spec?.setup ?? []
       : { setup: spec?.setup ?? [], nativeConfig: profile.nativeConfig }),
     selectedSkills: safeLabels(profile?.skills).length === (profile?.skills ?? []).length ? safeLabels(profile?.skills) : null,

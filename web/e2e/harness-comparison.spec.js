@@ -193,3 +193,36 @@ test('single inspection carries its frozen side into a newly chosen session comp
     await page.screenshot({ path: testInfo.outputPath('retained-comparison.png') });
   } finally { await app.close(); }
 });
+
+test('reopened output evidence distinguishes a linked result from a missing mode at narrow width', async ({ page }) => {
+  const app = await createUiBrowserFixture();
+  try {
+    const [left, right] = ownedControlsPair();
+    left.comparisonConditions.requestedTemporary = { outputMode: 'compact' };
+    right.comparisonConditions.requestedTemporary = { outputMode: 'conventional' };
+    const digest = 'b'.repeat(64), snapshotFingerprint = 'a'.repeat(64);
+    left.workspace.taskEnd = { fingerprint: snapshotFingerprint };
+    left.commandOutput = { schemaVersion: 1, requestedMode: 'compact', sentMode: 'compact',
+      snapshotFingerprint, originalsRetained: true, unlinkedCommandResults: 0,
+      wrapper: { beforeSha256: digest, taskEndSha256: digest },
+      observations: [{ id: '00001', kind: 'native', operation: 'test', mode: 'compact', status: 'linked',
+        raw: { bytes: 713, sha256: digest }, returned: { bytes: 52, sha256: 'f'.repeat(64) }, exitCode: 1,
+        native: { agentId: left.source.threadId, turnId: left.turns[0].turnId, itemId: 'native-item', sourceLine: 10, exitCode: 1 } }] };
+    left.events = [{ kind: 'item/completed', itemType: 'commandExecution', ...left.commandOutput.observations[0].native }];
+    const opened = await app.provider.openReport({ fileName: 'output.audit.json', text: JSON.stringify(compareAuditRuns(left, right)) });
+    await page.setViewportSize({ width: 360, height: 900 });
+    await page.goto(app.url);
+    await page.getByRole('heading', { name: 'Comparisons', exact: true }).waitFor();
+    await page.goto(`${app.origin}/reports/${encodeURIComponent(opened.ref)}`);
+    await page.getByRole('link', { name: 'Inspect temporary changes and observed behavior' }).click();
+    await expect(page.getByText('Requested compact · Sent compact · Observed compact')).toBeVisible();
+    await expect(page.getByText('Requested conventional · Sent unknown · Observed unknown')).toBeVisible();
+    await page.getByRole('button', { name: 'Inspect wrapper and receipts (1)' }).click();
+    await expect(page.getByText(/Original · 713 bytes/)).toBeVisible();
+    await expect(page.getByText(/Returned · 52 bytes/)).toBeVisible();
+    await expect(page.getByText(/00001 · test · linked · Exit 1/)).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+    await page.getByRole('link', { name: 'Try another setup' }).click();
+    await expect(page.getByRole('heading', { name: 'These sessions have no saved task inputs' })).toBeVisible();
+  } finally { await app.close(); }
+});

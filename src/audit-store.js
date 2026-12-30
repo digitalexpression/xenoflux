@@ -18,6 +18,7 @@ import { projectAuditFileInventory } from './audit-file-inventory.js';
 import { redactText } from './redact.js';
 import { normalizeSessionReplay } from './audit-session-replay.js';
 import { normalizeAuditCheckEvidence } from './audit-check-evidence.js';
+import { projectRunCommandOutput } from './audit-command-output.js';
 import { projectAuditWorkspacePatch } from './audit-workspace-patch.js';
 import { createEnvironmentBinding, createNativeReference } from './client-contracts.js';
 
@@ -80,6 +81,7 @@ function normalizeRun(run, { comparison = false } = {}) {
   if (!run || typeof run !== 'object' || Array.isArray(run)) return run;
   validateRunClientIdentity(run);
   let out = projectRunSkillSourceTimes(run);
+  if (Object.hasOwn(run, 'commandOutput')) out = { ...out, commandOutput: projectRunCommandOutput(run) };
   if (run.workspace?.taskEnd?.patchContent !== undefined) {
     const taskEnd = run.workspace.taskEnd;
     const sourceBaseline = run.sourceWorkspace ?? run.source?.baseline ?? run.baseline ?? {};

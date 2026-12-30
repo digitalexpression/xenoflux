@@ -16,20 +16,26 @@ const labels: Record<ReviewTaskView['status'], string> = {
 };
 const knownPreStartRefusals = new Set(['review-preview-stale', 'review-profile-changed', 'invalid-review-task',
   'review-profile-access-blocked', 'review-profile-access-unavailable', 'review-profile-busy',
-  'job-capacity', 'review-workspace-busy', 'run-active', 'review-active', 'review-uncertain', 'review-task-source-mismatch']);
+  'job-capacity', 'review-workspace-busy', 'run-active', 'review-active', 'review-uncertain', 'review-task-source-mismatch', 'review-source-changed', 'harness-implementation-unavailable']);
 
 const clientLabel = { codex: 'Codex', 'claude-code': 'Claude Code', copilot: 'Copilot CLI' };
 const recommendationLabel = {
   'candidate-1': 'Candidate 1 (side A)', 'candidate-2': 'Candidate 2 (side B)',
-  neither: 'Neither implementation', unclear: 'Unclear',
+  both: 'Both implementations are acceptable', neither: 'Neither implementation', unclear: 'Unclear',
 };
+const harnessVerdictLabel = {
+  'candidate-1': 'Setup A', 'candidate-2': 'Setup B', neither: 'Neither setup', unclear: 'Unclear',
+};
+const harnessHref = (ref: string, reviewId: string) =>
+  `/reports/${encodeURIComponent(ref)}/reviews?new=1&implementationReview=${encodeURIComponent(reviewId)}`;
+
 const profileKey = (item: ReviewTaskOptions['profiles'][number]) => item.client ? `${item.client}:${item.name}` : item.name;
 
 const matchesProfile = (workspace: ReviewTaskOptions['workspaces'][number], profile: ReviewTaskOptions['profiles'][number] | undefined) =>
   (!workspace.profile || workspace.profile === profile?.name) && (!workspace.client || workspace.client === (profile?.client ?? 'codex'));
 
-export function ReviewTaskPanel({ refId, title, options, tasks, demo, implementation }: {
-  refId: string; title: string; options: ReviewTaskOptions; tasks: ReviewTaskSummary[]; demo: boolean; implementation: boolean;
+export function ReviewTaskPanel({ refId, title, options, tasks, demo, implementation, implementationReviewId }: {
+  refId: string; title: string; options: ReviewTaskOptions; tasks: ReviewTaskSummary[]; demo: boolean; implementation: boolean; implementationReviewId: string | null;
 }) {
   const navigate = useNavigate();
   const [search, setSearch] = useSearchParams();
@@ -44,9 +50,11 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo, implementa
   const profile = selectedProfile?.name ?? '';
   const [cwd, setCwd] = useState(options.workspaces.find(item => item.available && matchesProfile(item, initialProfile))?.path ?? '');
   const [execution, setExecution] = useState<ExecutionSelection>({});
-  const defaultPrompt = implementation ? options.implementationPrompt ?? '' : options.prompt;
+  const harness = Boolean(implementationReviewId);
+  const defaultPrompt = harness ? options.harnessPrompt ?? '' : implementation ? options.implementationPrompt ?? '' : options.prompt;
   const [prompt, setPrompt] = useState(defaultPrompt);
   const [includeContent, setIncludeContent] = useState(options.includeRecordedContent);
+  const [priorities, setPriorities] = useState('');
   const [includeCheckOutput, setIncludeCheckOutput] = useState(false);
   const [capped, setCapped] = useState(options.defaults.timeoutMs !== null);
   const [timeoutMs, setTimeoutMs] = useState(options.defaults.timeoutMs ?? 60000);
@@ -72,8 +80,9 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo, implementa
   const base = `/api/reports/${encodeURIComponent(refId)}/review-tasks`;
   const setBusyNow = (value: boolean) => { busyRef.current = value; setBusy(value); };
   const inputChanged = () => { setPreview(null); setError(null); };
-  const reviewTitle = implementation ? 'Review implementations' : 'Review this comparison';
-  const formSearch: Record<string, string> = implementation ? { new: '1', implementation: '1' } : {};
+  const reviewTitle = harness ? 'Review the harness' : implementation ? 'Review implementations' : 'Review this comparison';
+  const formSearch: Record<string, string> = implementationReviewId ? { new: '1', implementationReview: implementationReviewId }
+    : implementation ? { new: '1', implementation: '1' } : {};
 
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => { if (error) formError.current?.focus(); }, [error]);
@@ -141,10 +150,12 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo, implementa
     setBusyNow(true); setError(null);
     const sourceRef = refId;
     const request: ReviewTaskRequest = { profile, execution, ...(selectedProfile?.client ? { client: selectedProfile.client } : {}),
-      ...(cwd ? { cwd } : {}), prompt, includeRecordedContent: !implementation && includeContent, timeoutMs: capped ? timeoutMs : null,
-      ...(implementation ? { implementation: true, includeCheckOutput } : {}) };
+      ...(cwd ? { cwd } : {}), prompt, includeRecordedContent: !harness && !implementation && includeContent, timeoutMs: capped ? timeoutMs : null,
+      ...(implementationReviewId ? { implementationReviewId, ...(priorities.trim() ? { priorities: priorities.trim() } : {}) }
+        : implementation ? { implementation: true, includeCheckOutput } : {}) };
     try {
       const result = await apiPost<ReviewTaskPreview>(`${base}/preview`, request);
+      if (harness && result.ready && !result.harness) throw new Error('The review preview did not include the harness evidence packet.');
       if (implementation && result.ready && !result.implementation) throw new Error('The review preview did not include the implementation packet.');
       if (mounted.current && refIdRef.current === sourceRef) setPreview(result);
     } catch (reason) { if (mounted.current && refIdRef.current === sourceRef) setError(reason instanceof Error ? reason.message : String(reason)); }
@@ -163,7 +174,7 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo, implementa
       window.dispatchEvent(new Event('xenoflux-info-changed'));
       setPreview(null);
       setPollRevision(value => value + 1);
-      navigate(`/reports/r.${encodeURIComponent(started.id)}/reviews?task=${encodeURIComponent(started.id)}${implementation ? '&implementation=1' : ''}`, { replace: true });
+      navigate(`/reports/r.${encodeURIComponent(started.id)}/reviews?task=${encodeURIComponent(started.id)}${implementationReviewId ? `&implementationReview=${encodeURIComponent(implementationReviewId)}` : implementation ? '&implementation=1' : ''}`, { replace: true });
     } catch (reason) {
       if (!mounted.current || pendingStartId.current !== token || taskIdRef.current !== token) return;
       pendingStartId.current = null;
@@ -203,11 +214,15 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo, implementa
 
   const assessment = task?.implementation;
   const recommendation = assessment?.recommendation;
-  const disclosure = preview?.implementation;
+  const harnessAssessment = task?.harness;
+  const harnessRecommendation = harnessAssessment?.recommendation;
+  const disclosure = preview?.harness ?? preview?.implementation;
+  const originalRef = task?.sourceRef ?? refId;
+  const earlierReview = task?.implementationReviewId ?? implementationReviewId;
 
   if (taskId) return <section className="review-task flex flex-col gap-4 min-w-0 wrap-anywhere" aria-labelledby="review-task-state">
     <div className="flex flex-wrap items-baseline justify-between gap-2">
-      <h2 id="review-task-state" className="text-heading">{assessment || implementation ? 'Implementation review' : 'Review task'}</h2>
+      <h2 id="review-task-state" className="text-heading">{harnessAssessment || earlierReview ? 'Harness review' : assessment || implementation ? 'Implementation review' : 'Review task'}</h2>
       {task ? <span className="meta" role="status" aria-live="polite">{labels[task.status]}</span> : null}
     </div>
     {taskError ? <ErrorPanel title="Review task unavailable" actions={<Button variant="secondary" disabled={busy} onClick={reconnectTask}>Retry connection</Button>}>{taskError}</ErrorPanel> : null}
@@ -222,6 +237,9 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo, implementa
       {task.pendingRequests.length && task.status !== 'waiting-for-user' ? <InfoNotice title="Native request unavailable"><p>The saved request is not waiting in a live native session and cannot be replayed.</p></InfoNotice> : null}
       {task.pendingRequests.filter(request => task.status === 'waiting-for-user' && !unavailableRequests.includes(request.requestId)).map(request => <NativeReviewRequest key={request.requestId} request={request} busy={busy || task.pendingRequests[0]?.requestId !== request.requestId} onRespond={(response: ReviewTaskDecision) => respond(request, response)} />)}
       {unavailableRequests.length ? <InfoNotice title="Native request unavailable"><p>This request is no longer active. No response was submitted; it cannot be replayed.</p></InfoNotice> : null}
+      {earlierReview ? <Link className="link text-ui self-start" to={`/reports/r.${encodeURIComponent(earlierReview)}/reviews?task=${encodeURIComponent(earlierReview)}`}>
+        Open the implementation judgment
+      </Link> : null}
       {assessment && terminal.has(task.status) ? <section className="panel flex flex-col gap-2" aria-labelledby="implementation-recommendation">
         <h3 id="implementation-recommendation" className="text-body font-semibold">Reviewer recommendation</h3>
         {recommendation ? <>
@@ -230,19 +248,46 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo, implementa
           {recommendation.citations.length ? <p className="text-ui">Evidence cited <span className="font-mono">{recommendation.citations.join(' · ')}</span></p> : null}
         </> : <p className="text-ui font-semibold">No validated recommendation</p>}
         {assessment.note ? <p className="hint">{assessment.note}</p> : null}
+        {!demo && task.status === 'completed' && recommendation
+          ? <Link className="btn btn-secondary self-start" to={harnessHref(task.reportRef, task.id)}>Review the harness</Link> : null}
         <p className="hint">Your code and setup choices are saved separately on the comparison.</p>
         {assessment.limitations.length ? <ul className="text-ui list-disc pl-5">{assessment.limitations.map((limit, index) => <li key={index}>{limit}</li>)}</ul> : null}
         {assessment.packet ? <Disclosure label="Show frozen evidence packet" expandedLabel="Hide frozen evidence packet">
           <pre className="font-mono text-ui whitespace-pre-wrap wrap-anywhere overflow-auto max-h-96">{assessment.packet}</pre>
         </Disclosure> : null}
       </section> : null}
+      {harnessAssessment && terminal.has(task.status) ? <section className="panel flex flex-col gap-2" aria-labelledby="harness-recommendation">
+        <h3 id="harness-recommendation" className="text-body font-semibold">Setup recommendation</h3>
+        {harnessRecommendation ? <>
+          <p className="text-ui font-semibold">{harnessVerdictLabel[harnessRecommendation.verdict]}</p>
+          {harnessRecommendation.inputSavings ? <p className="text-ui">
+            {harnessVerdictLabel[harnessRecommendation.inputSavings]} recorded fewer input tokens within the comparable scope.
+          </p> : <p className="text-ui">No verified input savings.</p>}
+          <p className="hint">AI interpretation. Xenoflux checks citations, but the reviewer’s claims may be wrong.</p>
+          <p className="text-ui whitespace-pre-wrap">{harnessRecommendation.reason}</p>
+          {harnessRecommendation.hypotheses.length ? <div>
+            <h4 className="text-ui font-semibold">Hypotheses</h4>
+            <ul className="text-ui list-disc pl-5">{harnessRecommendation.hypotheses.map((item, index) => <li key={index}>{item}</li>)}</ul>
+          </div> : null}
+          {harnessRecommendation.nextChange ? <div>
+            <h4 className="text-ui font-semibold">One change to try</h4>
+            <p className="text-ui whitespace-pre-wrap">{harnessRecommendation.nextChange}</p>
+          </div> : null}
+          {harnessRecommendation.citations.length ? <p className="text-ui">Evidence cited <span className="font-mono">{harnessRecommendation.citations.join(' · ')}</span></p> : null}
+        </> : <p className="text-ui font-semibold">No validated setup recommendation</p>}
+        {harnessAssessment.note ? <p className="hint">{harnessAssessment.note}</p> : null}
+        {harnessAssessment.limitations.length ? <ul className="text-ui list-disc pl-5">{harnessAssessment.limitations.map((limit, index) => <li key={index}>{limit}</li>)}</ul> : null}
+        {harnessAssessment.packet ? <Disclosure label="Show frozen evidence packet" expandedLabel="Hide frozen evidence packet">
+          <pre className="font-mono text-ui whitespace-pre-wrap wrap-anywhere overflow-auto max-h-96">{harnessAssessment.packet}</pre>
+        </Disclosure> : null}
+      </section> : null}
       {task.response ? <section className="review-response panel flex flex-col gap-3" aria-labelledby="review-task-response">
         <h3 id="review-task-response" className="text-body font-semibold">{task.response.status === 'complete' ? 'Captured response' : task.response.status === 'partial' ? 'Partial response' : 'Response unavailable'}</h3>
-        {task.response.text && recommendation ? <Disclosure label="Show captured text" expandedLabel="Hide captured text">
+        {task.response.text && (recommendation || harnessRecommendation) ? <Disclosure label="Show captured text" expandedLabel="Hide captured text">
           <div className="text-ui whitespace-pre-wrap break-words">{task.response.text}</div>
         </Disclosure> : task.response.text ? <div className="text-ui whitespace-pre-wrap break-words">{task.response.text}</div>
           : <p className="text-ui">{task.response.reason ?? 'No response text was captured.'}</p>}
-        {!assessment ? <p className="hint">Natural-language output is shown as captured; it does not create ratings or a verdict.</p> : null}
+        {!assessment && !harnessAssessment ? <p className="hint">Natural-language output is shown as captured; it does not create ratings or a verdict.</p> : null}
       </section> : null}
       {task.error ? <ErrorPanel title="Review task did not complete">{task.error}</ErrorPanel> : null}
       <Disclosure label="Show run details" expandedLabel="Hide run details">
@@ -275,7 +320,9 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo, implementa
     </> : null}
     {task?.sourceRef && task.sourceRef !== refId ? <Link className="btn self-start" to={`/reports/${encodeURIComponent(task.sourceRef)}/reviews${assessment || implementation ? '?new=1&implementation=1' : ''}`}>Open source report reviews</Link> : null}
     <Button variant="secondary" disabled={busy} onClick={() => {
-      if (assessment && task?.sourceRef) {
+      if (earlierReview) {
+        navigate(harnessHref(originalRef, earlierReview));
+      } else if (assessment && task?.sourceRef) {
         navigate(`/reports/${encodeURIComponent(task.sourceRef)}/reviews?new=1&implementation=1`);
       } else {
         setPreview(null); setSearch(formSearch); setTask(null);
@@ -284,6 +331,10 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo, implementa
   </section>;
 
   if (!options.profiles.length) return <section className="panel flex flex-col gap-3" aria-labelledby="start-review"><h2 id="start-review" tabIndex={-1} className="text-heading">{reviewTitle}</h2><WarningAlert title="No profiles available">Configure a profile before starting a review task.</WarningAlert></section>;
+  if (harness && !options.harnessPrompt) return <section className="panel flex flex-col gap-3" aria-labelledby="start-review">
+    <h2 id="start-review" className="text-heading">{reviewTitle}</h2>
+    <InfoNotice title="Harness review unavailable"><p>Open a completed implementation review to choose the evidence for this stage.</p></InfoNotice>
+  </section>;
   if (implementation && !options.implementationPrompt) return <section className="panel flex flex-col gap-3" aria-labelledby="start-review">
     <h2 id="start-review" tabIndex={-1} className="text-heading">{reviewTitle}</h2><InfoNotice title="Implementation review unavailable">
       <p>Open the comparison review to work with the report evidence available here.</p>
@@ -292,7 +343,9 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo, implementa
   </section>;
   return <section className="review-preparation flex flex-col gap-4 min-w-0 wrap-anywhere" aria-labelledby="start-review">
     <h2 id="start-review" tabIndex={-1} className="text-heading">{reviewTitle}</h2>
-    <p className="text-ui">{implementation
+    <p className="text-ui">{harness
+      ? 'Preview the implementation judgment, setup differences and scoped measurements the reviewer will receive.'
+      : implementation
       ? 'Choose a reviewer, then preview the task, candidate changes, and check evidence available for this comparison.'
       : 'Choose a profile and its normal workspace, inspect the prompt and retained report content, then preview the exact inputs. No model starts until you select Start review.'}</p>
     {demo ? <SimulatedNote>The demo uses this same form and shows a simulated review result. No model task starts.</SimulatedNote> : null}
@@ -309,9 +362,17 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo, implementa
       </div>
       <p className="hint">Choose a separate workspace for each simultaneous review.</p>
       <ExecutionFields profile={profile} client={selectedProfile?.client} workspace={cwd} allowPermissionMode={false} value={execution} disabled={busy} onChange={value => { setExecution(value); inputChanged(); }} />
+      {implementationReviewId ? <div>
+        <Link className="link text-ui" to={`/reports/r.${encodeURIComponent(implementationReviewId)}/reviews?task=${encodeURIComponent(implementationReviewId)}`}>
+          Open the implementation judgment
+        </Link>
+        <label htmlFor="harness-priorities" className="field-label mt-2">Setup priorities <span className="muted font-normal">(optional)</span></label>
+        <textarea id="harness-priorities" className="input" rows={3} maxLength={1000} value={priorities} disabled={busy}
+          onChange={event => { setPriorities(event.target.value); inputChanged(); }} />
+      </div> : null}
       <div><label htmlFor="review-prompt" className="field-label">Review prompt</label><textarea id="review-prompt" className="input" rows={6} value={prompt} disabled={busy} onChange={event => { setPrompt(event.target.value); inputChanged(); }} /></div>
       </div><section className="review-prepare-limits panel flex flex-col gap-4" aria-labelledby="review-content-limits"><h3 id="review-content-limits" className="text-body font-semibold">Content and limits</h3>
-      {implementation
+      {harness ? <p className="text-ui">The packet includes the frozen judgment and scoped evidence. Preview its contents before starting.</p> : implementation
         ? <label className="flex gap-2 items-start text-ui"><input type="checkbox" checked={includeCheckOutput} disabled={busy} onChange={event => { setIncludeCheckOutput(event.target.checked); inputChanged(); }} />Include retained, redacted check output</label>
         : <label className="flex gap-2 items-start text-ui"><input type="checkbox" checked={includeContent} disabled={busy} onChange={event => { setIncludeContent(event.target.checked); inputChanged(); }} />Include recorded report content</label>}
       <fieldset className="flex flex-col gap-2"><legend className="field-label">Model turn time limit</legend>
@@ -350,7 +411,7 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo, implementa
       <section className="review-section flex flex-col gap-2" aria-labelledby="review-scope-limits"><h4 id="review-scope-limits" className="text-body font-semibold">Scope and limits</h4>
         {disclosure ? <>
           <p>The prompt asks the reviewer to read the packet without making changes. Actual access to the workspace, other files, and tools follows the selected profile’s native permissions.</p>
-          <p>Xenoflux retains the comparison separately for reopening. The evidence packet may include private prose and code.</p>
+          <p>Xenoflux retains the comparison separately for reopening. Inspect the packet for private content.</p>
         </> : <>
           <p>The task uses normal native history and runtime behavior. The prompt refers to this report; it does not isolate the session from other files or local tools.</p>
           <p>Redacting recorded session content does not remove private prose or code from report files that are included.</p>
@@ -365,12 +426,14 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo, implementa
       <div className="flex flex-wrap gap-2"><Button variant="primary" busy={busy} busyLabel="Starting…" disabled={!preview.ready || !preview.previewToken} onClick={() => void start()}>Start review</Button>
         <Button variant="secondary" disabled={busy} onClick={() => { setPreview(null); previewTrigger.current?.focus(); }}>Edit review</Button></div>
     </section> : null}
-    {tasks.length ? <section className="flex flex-col gap-2" aria-labelledby="prior-review-tasks"><h3 id="prior-review-tasks" className="text-body font-semibold">Ordinary review tasks</h3>
+    {tasks.length ? <section className="flex flex-col gap-2" aria-labelledby="prior-review-tasks"><h3 id="prior-review-tasks" className="text-body font-semibold">Review tasks</h3>
       {tasks.map(item => <div key={item.id} className="review-task-row flex flex-wrap gap-3 items-center justify-between">
-        <div className="min-w-0"><p className="text-ui m-0">{item.profile}{item.client ? ` · ${clientLabel[item.client]}` : ''} · {labels[item.status]}</p><p className="hint">{item.createdAt}</p>
+        <div className="min-w-0"><p className="text-ui m-0">{item.stage ? (item.stage === 'harness' ? 'Harness review · ' : 'Implementation review · ') : ''}{item.profile}{item.client ? ` · ${clientLabel[item.client]}` : ''} · {labels[item.status]}</p><p className="hint">{item.createdAt}</p>
           {item.execution ? <p className="hint">Requested {item.execution.model ?? 'profile default'} · effort {item.execution.reasoningEffort ?? 'profile default'}</p> : null}
           {item.observedModel || item.observedEffort ? <p className="hint">Reported {item.observedModel ?? 'unknown model'} · effort {item.observedEffort ?? 'unknown'}</p> : null}
-          <p className="text-ui m-0">{item.summary}</p></div><Button variant="secondary" aria-label={`Open review by ${item.profile} from ${item.createdAt}`} onClick={() => navigate(`/reports/r.${encodeURIComponent(item.id)}/reviews?task=${encodeURIComponent(item.id)}`)}>Open task</Button>
+          <p className="text-ui m-0">{item.summary}</p></div><div className="flex flex-wrap gap-2">
+        {!demo && item.canReviewHarness ? <Link className="btn btn-secondary" to={harnessHref(refId, item.id)}>Review the harness</Link> : null}
+        <Button variant="secondary" aria-label={`Open review by ${item.profile} from ${item.createdAt}`} onClick={() => navigate(`/reports/r.${encodeURIComponent(item.id)}/reviews?task=${encodeURIComponent(item.id)}`)}>Open task</Button></div>
       </div>)}
     </section> : null}
   </section>;

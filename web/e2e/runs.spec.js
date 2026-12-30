@@ -563,3 +563,24 @@ test('one profile can use separate model settings on both sides of a comparison'
   await expect(page.getByText('Requested model: fixture-left')).toBeVisible();
   await expect(page.getByText('Requested model: fixture-right')).toBeVisible();
 });
+
+test('temporary changes move with each setup and disclose command output limits before Start', async ({ page, app }) => {
+  await page.setViewportSize({ width: 320, height: 800 });
+  await page.getByRole('link', { name: 'Run a new task' }).click();
+  await page.getByRole('textbox', { name: 'What should both profiles do?' }).fill('Improve the timer.');
+  await page.getByText('Temporary changes', { exact: true }).press('Enter');
+  await page.getByLabel('Extra instructions · Left').fill('Use a monotonic clock.');
+  await page.getByLabel('Workflow guidance · Right').selectOption('solo');
+  await page.getByLabel('Command output · Left').selectOption('compact');
+  await page.getByRole('button', { name: 'Swap the two sides' }).click();
+  await expect(page.getByLabel('Extra instructions · Right')).toHaveValue('Use a monotonic clock.');
+  await expect(page.getByLabel('Workflow guidance · Left')).toHaveValue('solo');
+  await expect(page.getByLabel('Command output · Right')).toHaveValue('compact');
+  await expect(page.getByLabel('Command output · Left')).toHaveValue('');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  await page.getByRole('button', { name: 'Review before starting' }).click();
+  await expect(page.getByText('Ready to start')).toBeVisible();
+  await expect(page.getByText(/Instructions for this side.*Use a monotonic clock/s)).toBeVisible();
+  await expect(page.getByText(/Command output mode sets XFX_OUTPUT_MODE/)).toBeVisible();
+  expect(app.calls.captures).toEqual([]);
+});

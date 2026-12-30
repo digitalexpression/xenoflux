@@ -1,3 +1,5 @@
+import { projectAuditTemporaryRequest } from './audit-temporary.js';
+import { hasCommandOutputVariation } from './audit-usage-presentation.js';
 import { evaluateAuditQuality, auditQualityFingerprint } from './audit-quality.js';
 import { projectAuditSessionEvidence } from './audit-session-evidence.js';
 import { nativeUsageAccounting, USAGE_FIELDS } from './audit-usage.js';
@@ -339,6 +341,7 @@ function compactComparisonConditions(value) {
   const fingerprint = item => typeof item === 'string' && /^[a-f0-9]{64}$/.test(item) ? item : null;
   const safeLabels = (rows, limit = 50) => bounded(rows, limit).filter(item => typeof item === 'string'
     && item.length <= 160 && /^[\p{L}\p{N}][\p{L}\p{N} ._:+-]*$/u.test(item));
+  const requestedTemporary = projectAuditTemporaryRequest(source.requestedTemporary);
   const environment = obj(source.environment);
   const baseline = obj(source.baseline);
   const taskId = typeof source.taskId === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/.test(source.taskId) ? source.taskId : null;
@@ -353,6 +356,7 @@ function compactComparisonConditions(value) {
     ...(source.parallel === true ? { parallel: true } : {}),
     ...(source.sharedProfileOverlap === true ? { sharedProfileOverlap: true } : {}),
     ...(source.sideId ? { sideId: text(source.sideId, 40) } : {}),
+    ...(requestedTemporary ? { requestedTemporary } : {}),
     ...(source.requestedExecution ? { requestedExecution: pick(source.requestedExecution, ['model', 'reasoningEffort']) } : {}),
     taskFingerprint: fingerprint(source.taskFingerprint), ...(taskId ? { taskId } : {}),
     ...(source.editableFileGlobs !== undefined || Array.isArray(source.editableFiles) ? { editableFiles } : {}),
@@ -882,6 +886,10 @@ export function summarizeAuditSeries({ id, baseline, profiles = [], plan = [], s
         }
         if (!eligibility.eligible) continue;
         if (!leftSample || !rightSample) continue;
+        if (/^(root|workflow|recorded)\./.test(name) && [leftRun, rightRun].some(hasCommandOutputVariation)) {
+          scopeMismatchN++;
+          continue;
+        }
         if (name === 'workspace.changedFileCount' && !sameWorkspaceBaseline(leftRun, rightRun)) { scopeMismatchN++; continue; }
         if (leftSample.scope !== rightSample.scope || leftSample.source !== rightSample.source) { scopeMismatchN++; continue; }
         pairedN++; pairedLeft.push(leftSample.value); pairedRight.push(rightSample.value);

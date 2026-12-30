@@ -9,7 +9,7 @@ import { resourceKey } from './audit-profile-diff.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { presentAgentMeasurements } from './audit-agent-measurements.js';
-import { finalCodexModel, presentReportedUsage } from './audit-usage-presentation.js';
+import { compareUsageScopes, finalCodexModel, presentReportedUsage } from './audit-usage-presentation.js';
 import { presentWorkflowMeasurements } from './audit-workflow-measurements.js';
 import { projectAuditFileInventory } from './audit-file-inventory.js';
 import { presentCheckRows } from './audit-check-presentation.js';
@@ -613,10 +613,11 @@ export function presentComparison(value, { title, reviews, sameTaskLabel } = {})
     { name: 'Total for the whole workflow', scope: { a: 'Whole workflow', b: 'Whole workflow' },
       a: workflowValue(workflowMeasurements.a), b: workflowValue(workflowMeasurements.b),
       caveat: [...new Set([workflowMeasurements.a.usageNote, workflowMeasurements.b.usageNote])].join(' ') },
-    { name: 'Validated captured-session tokens', scope: { a: 'Captured sessions only', b: 'Captured sessions only' },
+    { name: 'Validated captured-session tokens', scope: Object.fromEntries(['a', 'b'].map(side =>
+      [side, workflowMeasurements[side].recordedResponses ? 'Selected recorded responses' : 'Captured sessions only'])),
       a: workflowMeasurements.a.counters.total?.toLocaleString('en-GB') ?? 'Not recorded',
       b: workflowMeasurements.b.counters.total?.toLocaleString('en-GB') ?? 'Not recorded',
-      caveat: 'Each independently owned session is counted once. Missing sessions remain unknown; this is not billed cost.' },
+      caveat: 'Counts describe the retained scope shown for each side. Missing activity remains unknown.' },
   ];
 
   const artifacts = side => list(c.artifacts?.[side]?.artifacts).filter(item => item.kind === 'recorded-file-change' && item.path)
@@ -734,6 +735,7 @@ export function presentComparison(value, { title, reviews, sameTaskLabel } = {})
     agentMeasurements,
     workflowMeasurements,
     reportedUsage,
+    usageComparison: compareUsageScopes(left, right, retainedAuditSelectionOptions(value.selection)),
     timeTokens: { rows: timeRows, footer: 'Not cost, and less time or fewer tokens don’t mean better work.' },
     outcome: { summary: outcomeSummary, cells: [changeText('left', names.a), changeText('right', names.b)], files, code: null,
       patches: { a: presentTaskEndPatch(left), b: presentTaskEndPatch(right) },
@@ -821,6 +823,11 @@ export function presentEvidence(value) {
 export function comparisonSummaryLines(report) {
   const row = text => `  ${text}`;
   const labelOf = label => LABEL_TEXT[label];
+  const usage = report.usageComparison;
+  const usageSummary = usage ? [usage.reason, ...(usage.inputDelta === null ? [] : [
+    `Owned workflow input: ${tokenText(usage.a.counters.input)} → ${tokenText(usage.b.counters.input)} · difference ${usage.inputDelta}`
+      + (usage.inputPercentDelta === null ? '' : ` (${usage.inputPercentDelta.toFixed(2)}%)`),
+  ])] : [];
   return {
     completion: [report.attempt.title, report.attempt.text,
       ...report.attempt.cells.map(cell => `- ${cell.profile}: ${cell.text}. ${cell.detail}`)],
@@ -851,7 +858,7 @@ export function comparisonSummaryLines(report) {
     verification: [...report.verification.cells.flatMap(cell => [`- ${cell.profile}: ${cell.claim}`,
       ...(cell.executionFailures ?? []).map(failure => row(`Execution failure: ${failure}`)), ...cell.checks.map(check => row(check.text))]),
       report.verification.none ? 'No verification checks selected.' : '', `Reviews: ${report.verification.reviews.text}.`].filter(Boolean).concat('Technical detail:'),
-    time: report.timeTokens.rows.map(r => `- ${r.name}: ${report.a.profile} ${r.a} · ${report.b.profile} ${r.b}.${r.caveat ? ` ${r.caveat}` : ''}`).concat(
+    time: report.timeTokens.rows.map(r => `- ${r.name}: ${report.a.profile} ${r.a} · ${report.b.profile} ${r.b}.${r.caveat ? ` ${r.caveat}` : ''}`).concat(usageSummary,
       ['a', 'b'].flatMap(side => (report.agentMeasurements?.[side] ?? []).map(agent =>
         `- ${report[side].profile} / ${agent.name} (${agent.id}): observed span ${duration(agent.durationMs)}; reported tokens ${Object.entries(agent.counters).map(([key, count]) => `${key}=${count ?? 'not recorded'}`).join(', ')}. ${agent.timingNote} ${agent.usageNote}`)),
       'Agent spans overlap; do not sum them as elapsed workflow time. Cached input and reasoning counters are subsets.', report.timeTokens.footer, 'Technical detail:'),

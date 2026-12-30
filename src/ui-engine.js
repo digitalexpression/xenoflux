@@ -41,6 +41,7 @@ import { discoverCodexExecutable } from './launcher.js';
 import { nativePath } from './node-runtime.js';
 import { UiError } from './ui-server.js';
 import { createUiRuns } from './ui-runs.js';
+import { createUiTasks, suggestTaskChecks } from './ui-tasks.js';
 import { createUiReviewTasks } from './ui-review-tasks.js';
 import { createUiDecisions } from './ui-decisions.js';
 import { createUiCatalog } from './ui-catalog.js';
@@ -428,7 +429,9 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
     }
     return profiles;
   }
-  const runs = createUiRuns({ store, defaultUserHome, context: { lockOptions, validateSelection, nativeExecutionOptions, ...runContext }, admission });
+  const runs = createUiRuns({ store, defaultUserHome, context: { lockOptions, validateSelection, nativeExecutionOptions, readTask: id => tasks.read(id),
+    refreshTaskTrust: (...args) => tasks.refreshTrust(...args), ...runContext }, admission });
+  const tasks = createUiTasks({ store, runs });
   const decisions = createUiDecisions(store);
   const reviewTasks = createUiReviewTasks({ store, defaultUserHome, context: { validateSelection, nativeExecutionOptions, ...reviewContext }, admission,
     resolveComparison: async (ref, { implementation } = {}) => {
@@ -614,6 +617,25 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
     catch (error) { throw new UiError(422, `Couldn’t compare these sessions: ${error.message}`, 'compare-failed'); }
     remember(ref, value);
     return { value, selection };
+  }
+
+  /** Recorded sessions have no task inputs, so name the gaps instead of guessing from history. */
+  async function sessionTaskDraft(ref, subject) {
+    const { profiles } = await runs.runOptions();
+    const request = { task: '', criteria: '', files: '', fileRulesFormat: 'lines', a: '', b: '', clients: {}, execution: { a: {}, b: {} },
+      repository: '', commit: '', checks: [], origin: { report: ref } };
+    for (const [side, key] of [['a', 'left'], ['b', 'right']]) {
+      const run = subject?.[key];
+      const name = run?.profile?.profileName ?? subject?.selection?.[key]?.profileName, client = run?.clientIdentity?.client ?? run?.profile?.client ?? 'codex';
+      if (!profiles.some(profile => profile.name === name && (profile.client ?? 'codex') === client)) continue;
+      request[side] = name;
+      if (client !== 'codex') request.clients[side] = client;
+    }
+    return { source: { kind: 'sessions', title: 'Recorded sessions', savedAt: null, href: `/reports/${encodeURIComponent(ref)}` }, request, changes: [],
+      missing: [{ kind: 'task', text: 'The exact task and acceptance criteria.' },
+        { kind: 'source', text: 'The repository and starting commit.' },
+        { kind: 'commands', text: 'File limits, setup commands and checks.' },
+        ...['a', 'b'].filter(side => !request[side]).map(side => ({ kind: 'profile', side, text: `The ${side === 'a' ? 'left' : 'right'} profile, which isn’t available here.` }))] };
   }
 
   /** Reviews only exist on saved evaluation reports; live comparisons are not reviewed. */
@@ -925,6 +947,17 @@ export function createEngineProvider({ store, version = 'unknown', reportsRoot =
     cancelRun: runs.cancelRun,
     respondRun: runs.respondRun,
     recoverRun: runs.recoverRun,
+    savedTasks: tasks.list,
+    saveTask: tasks.save,
+    suggestTaskChecks,
+    async taskDraft({ from, task } = {}) {
+      if (task) return tasks.draft({ task });
+      if (typeof from !== 'string' || !from) throw new UiError(400, 'Choose a saved task or an earlier comparison.', 'invalid-task');
+      if (from.startsWith('e.')) return tasks.draft({ run: from.slice(2) });
+      const { subject } = subjectOf((await comparisonFor(from)).value);
+      const run = await runs.runForSides([subject?.left?.id, subject?.right?.id]);
+      return run ? tasks.draft({ run }) : sessionTaskDraft(from, subject);
+    },
     previewReviewTask: reviewTasks.previewReviewTask,
     startReviewTask: reviewTasks.startReviewTask,
     reviewTask: reviewTasks.reviewTask,

@@ -80,7 +80,7 @@ const fs = require('node:fs');
 const readline = require('node:readline');
 const lines = readline.createInterface({ input: process.stdin });
 const threadId = 'browser-review-thread', sessionId = 'browser-review-session', turnId = 'browser-review-turn';
-const responseText = 'The frozen comparison shows one useful difference; this is a task-scoped review.';
+let responseText = 'The frozen comparison shows one useful difference; this is a task-scoped review.';
 const partialText = 'Partial review text retained before the task stopped.';
 const scenario = ${JSON.stringify(scenario)};
 const send = value => process.stdout.write(JSON.stringify(value) + '\\n');
@@ -143,6 +143,17 @@ lines.on('line', line => {
     fs.writeFileSync(__filename + '.observed', JSON.stringify({ reportPath, reportText, prompt }));
     result({ turn: { id: turnId, status: 'inProgress' } });
     send({ jsonrpc: '2.0', method: 'turn/started', params: { threadId, turn: { id: turnId, status: 'inProgress' } } });
+    if (scenario === 'structured') {
+      const harness = reportPath.endsWith('/harness.json');
+      responseText = JSON.stringify(harness
+        ? { verdict: 'unclear', reason: 'The available checks leave correctness unverified.',
+            citations: ['implementation', 'candidate-1.completion', 'candidate-2.completion', 'candidate-1.setup'],
+            hypotheses: ['One setup may use a different reading strategy.'],
+            nextChange: 'Try the comparison with a targeted verification check.', inputSavings: null }
+        : { verdict: 'unclear', reason: 'The candidates need independent verification.', citations: [] });
+      completed = true;
+      return send({ jsonrpc: '2.0', method: 'turn/completed', params: { threadId, turn: { id: turnId, status: 'completed' } } });
+    }
     partial();
     if (scenario === 'unsupported') return request(77, 'item/unknown/requestApproval', { threadId, turnId, itemId: 'unknown', startedAtMs: 1 });
     if (scenario === 'cancel') return nextRequest(0);

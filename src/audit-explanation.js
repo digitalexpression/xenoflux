@@ -4,6 +4,7 @@ import path from 'node:path';
 import { isNamedAuditAction, AUDIT_ACTION_KINDS, AUDIT_ACTION_NAMES, AUDIT_ACTION_SUBJECTS, AUDIT_ACTION_RESULT_SCOPES } from './audit-actions.js';
 import { projectAuditSessionEvidence } from './audit-session-evidence.js';
 import { isAuditEvidencePath, matchAuditFileGlobs, readAuditFileGlobs, readAuditFilePaths } from './audit-file-scope.js';
+import { projectAuditTemporaryRequest } from './audit-temporary.js';
 
 const list = value => Array.isArray(value) ? value : [];
 const obj = value => value && typeof value === 'object' && !Array.isArray(value) ? value : {};
@@ -78,11 +79,13 @@ function conditions(value) {
   if (value?.schemaVersion !== 1) return { schemaVersion: 1, status: value == null ? 'unknown' : 'unsupported-version' };
   const editableFiles = value.editableFileGlobs !== undefined ? readAuditFilePaths(value.editableFiles)?.sort() ?? null
     : Array.isArray(value.editableFiles) ? unique(value.editableFiles.map(legacyRelative).filter(Boolean)).sort().slice(0, 64) : null;
+  const requestedTemporary = projectAuditTemporaryRequest(value.requestedTemporary);
   return { schemaVersion: 1, status: 'recorded', taskFingerprint: fingerprint(value.taskFingerprint), taskId: id(value.taskId),
     editableFiles,
     ...(value.editableFileGlobs !== undefined ? { editableFileGlobs: readAuditFileGlobs(value.editableFileGlobs)?.sort() ?? null } : {}),
     checkRecipes: list(value.checkRecipes).slice(0, 20).map(row => ({ name: label(row?.name), fingerprint: fingerprint(row?.fingerprint) })),
     qualityFingerprint: fingerprint(value.qualityFingerprint), setupFingerprint: fingerprint(value.setupFingerprint),
+    ...(requestedTemporary ? { requestedTemporary } : {}),
     variables: Array.isArray(value.variables) && value.variables.every(label) && value.variables.length <= 20 ? value.variables : null,
     selectedSkills: Array.isArray(value.selectedSkills) && value.selectedSkills.every(label) && value.selectedSkills.length <= 50 ? value.selectedSkills : null,
     profileOrder: list(value.profileOrder).map(label).filter(Boolean).slice(0, 8), trialIndex: Number.isSafeInteger(value.trialIndex) ? value.trialIndex : null,
@@ -136,7 +139,7 @@ function nativeCompletion(run, actors) {
   return statuses.includes('completed') ? 'completed' : 'unknown';
 }
 
-function ownedActor(actorId, actors, rootId) {
+export function ownedActor(actorId, actors, rootId) {
   const seen = new Set(); let actor = actors.find(row => row.id === actorId);
   while (actor) {
     if (seen.has(actor.id)) return false;
@@ -178,7 +181,7 @@ function safeCore(core) {
   if (!keys(core, ['schemaVersion', 'status', 'binding', 'conditions', 'sourceAttestation', 'actors', 'turns', 'observedControls', 'nativeControls', 'actions', 'namedActions', 'coverage', 'omissions', 'verification', 'changes', 'measurements', 'fingerprint'])
     || !keys(core.binding, ['runId', 'profileId', 'sourceIdentity', 'baseline']) || !keys(core.binding.baseline, ['commit', 'tree'])
     || !Array.isArray(core.actors) || !Array.isArray(core.turns) || !Array.isArray(core.actions) || core.namedActions !== undefined && !Array.isArray(core.namedActions)
-    || !keys(core.conditions, ['schemaVersion', 'status', 'taskFingerprint', 'taskId', 'editableFiles', 'editableFileGlobs', 'checkRecipes', 'qualityFingerprint', 'setupFingerprint', 'variables', 'selectedSkills', 'profileOrder', 'trialIndex', 'environment', 'baseline'])
+    || !keys(core.conditions, ['schemaVersion', 'status', 'taskFingerprint', 'taskId', 'editableFiles', 'editableFileGlobs', 'checkRecipes', 'qualityFingerprint', 'setupFingerprint', 'requestedTemporary', 'variables', 'selectedSkills', 'profileOrder', 'trialIndex', 'environment', 'baseline'])
     || !keys(core.conditions.environment ?? {}, ['platform', 'architecture', 'nodeVersion', 'settings', 'cache', 'integrations', 'epoch'])
     || !keys(core.conditions.baseline ?? {}, ['commit', 'tree']) || list(core.conditions.checkRecipes).some(row => !keys(row, ['name', 'fingerprint']))
     || !keys(core.observedControls, ['nativeVersion', 'models', 'efforts', 'complete', 'rootId'])
@@ -256,6 +259,11 @@ function safeCore(core) {
       editableFiles: optional(value => value === null || Boolean(readAuditFilePaths(value))),
       editableFileGlobs: optional(value => value === null || Boolean(readAuditFileGlobs(value))),
       checkRecipes: optional(value => shape(value, [{ name: text, fingerprint: text }])), qualityFingerprint: optional(text), setupFingerprint: optional(text),
+      requestedTemporary: optional(value => shape(value, {
+        instructionsFingerprint: optional(value => Boolean(fingerprint(value))),
+        workflow: optional(value => value === 'solo' || value === 'delegated'),
+        outputMode: optional(value => value === 'conventional' || value === 'compact'),
+      }) && Object.keys(value).length > 0),
       variables: optional(value => value === null || shape(value, [text])), selectedSkills: optional(value => value === null || shape(value, [text])), profileOrder: optional(value => shape(value, [text])), trialIndex: optional(numeric),
       environment: optional(value => shape(value, Object.fromEntries(['platform', 'architecture', 'nodeVersion', 'settings', 'cache', 'integrations', 'epoch'].map(key => [key, text])))),
       baseline: optional(value => shape(value, baselineShape)) },
@@ -678,6 +686,7 @@ export function buildAuditExplanation(left, right, options = {}) {
 export function gateAuditComparisonDeltas(comparison, eligibility) {
   const out = structuredClone(comparison);
   for (const [name, metric] of Object.entries(out.metrics ?? {})) if (/tokens/i.test(name)) {
+    metric.percentDelta = null;
     const field = name.replace(/^root[.]/, '');
     const known = out.usage?.deltas?.[field];
     if (!known || known.status !== 'known' || known.left !== metric.left || known.right !== metric.right) {

@@ -1,4 +1,9 @@
 import { createHash } from 'node:crypto';
+import { presentAgentMeasurements } from './audit-agent-measurements.js';
+import { compareAuditConditions } from './audit-explanation.js';
+import { projectRunRecordedUsage } from './audit-recorded-usage.js';
+import { summarizeWorkflowUsage } from './audit-usage.js';
+import { workflowReplayComplete } from './audit-workflow-measurements.js';
 import { claudeServerName, claudeUsageModel } from './claude-decoder.js';
 import { redactValue } from './redact.js';
 
@@ -13,7 +18,7 @@ const timestamp = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T[\d:
   && Number.isFinite(Date.parse(value)) ? value : null;
 
 function sum(...values) {
-  return values.includes(null) ? null : count(values.reduce((total, value) => total + value, 0));
+  return values.some(value => count(value) === null) ? null : count(values.reduce((total, value) => total + value, 0));
 }
 
 function measured(scope, note, counters) {
@@ -69,6 +74,58 @@ export function presentReportedUsage(run, agentMeasurements = []) {
   return measured('Codex main session', 'Cached tokens are included in input. Reasoning is included in output. Cache writes are shown as a separate counter.',
     { input, uncachedInput: input !== null && cacheRead !== null ? count(input - cacheRead) : null,
       cacheRead, cacheWrite, output, reasoning, total });
+}
+
+function codexCounters(values) {
+  const { inputTokens: input, outputTokens: output, cachedInputTokens: cacheRead, cacheWriteInputTokens: cacheWrite,
+    reasoningOutputTokens: reasoning, totalTokens: total } = values;
+  return { input, output, cacheRead, cacheWrite, reasoning, total,
+    uncachedInput: input === null || cacheRead === null ? null : count(input - cacheRead) };
+}
+
+function measuredScope(run, workflow) {
+  if (workflow?.status !== 'unavailable' && workflow?.values) {
+    const measurement = measured('Codex owned workflow', 'Counts each verified session once. Input includes cache reads. Output includes reasoning.',
+      codexCounters(workflow.values));
+    if (measurement) return measurement;
+  }
+  if (run?.source?.kind === 'native-rollout') {
+    const recorded = projectRunRecordedUsage(run);
+    if (recorded?.status === 'complete')
+      return measured('Codex recorded responses', 'Selected responses only. Earlier history and missing responses are outside this scope.',
+        codexCounters(recorded.values));
+  }
+  return presentReportedUsage(run, presentAgentMeasurements(run));
+}
+
+/** Revalidate workflow quantities from the frozen source rows. Other scopes remain descriptive. */
+export function compareUsageScopes(left, right, selection = {}) {
+  const pair = [left, right];
+  const workflow = pair.map(run => run?.source?.kind === 'native-app-server-v2' ? summarizeWorkflowUsage(run) : null);
+  const [a, b] = pair.map((run, index) => measuredScope(run, workflow[index]));
+  const withhold = (status, reason) => ({ status, reason, a, b, inputDelta: null, inputPercentDelta: null });
+  if (pair.some(hasCommandOutputVariation))
+    return withhold('unavailable', 'A command output comparison requires independent verification of both modes.');
+  if (a && b && a.scope !== b.scope)
+    return withhold('incompatible', 'The retained token measurements cover different scopes.');
+  if (workflow.some((summary, index) => count(summary?.values?.inputTokens) === null
+    || !workflowReplayComplete(pair[index])))
+    return withhold('unavailable', 'Both sides need complete input accounting for the owned workflow. Retained scoped counts are shown separately.');
+  const [contractA, contractB] = workflow.map(summary => summary.contract);
+  if (contractA.contract !== contractB.contract || contractA.version !== contractB.version)
+    return withhold('incompatible', 'The client accounting versions differ.');
+  const conditions = compareAuditConditions(left, right, selection);
+  if (!conditions.sameTaskEligible || conditions.taskAssociation.status !== 'recorded')
+    return withhold('unavailable', 'The evidence does not establish a shared task.');
+  if (!conditions.codeComparable)
+    return withhold('unavailable', 'The starting commit and source tree must be recorded and match on both sides.');
+  const inputDelta = b.counters.input - a.counters.input;
+  return { status: 'comparable', reason: 'Matching client accounting for the complete owned workflows. This difference is descriptive.',
+    a, b, inputDelta, inputPercentDelta: a.counters.input === 0 ? null : (inputDelta / a.counters.input) * 100 };
+}
+
+export function hasCommandOutputVariation(run) {
+  return Boolean(run?.commandOutput || run?.comparisonConditions?.requestedTemporary?.outputMode);
 }
 
 const formatCounter = value => count(value)?.toLocaleString('en-GB') ?? 'Not recorded';

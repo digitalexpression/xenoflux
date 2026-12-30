@@ -63,6 +63,7 @@ test('pinned SDK waits for process and session checkpoints, preserves absent nat
   assert.equal(result.failure, null, JSON.stringify(result));
   assert.equal(result.response.status, 'complete');
   assert.equal(result.response.text, 'Claude fixture completed.');
+  assert.equal(result.capture.promptDelivery, 'prompt-acknowledged');
   assert.equal(result.run.nativeReference.turnId, null);
   assert.equal(result.capture.settingsEvidence.confirmed.reasoningEffort, null);
   assert.equal(result.capture.settingsEvidence.sent.reasoningEffort, 'low');
@@ -157,9 +158,10 @@ test('Claude frozen evidence separates startup availability, main-loop usage, qu
 test('Claude does not publish cumulative query usage without the exact prompt receipt or after a reset', async t => {
   const f = await fixture(t);
   for (const mode of ['capture-evidence-no-echo', 'capture-evidence-reset']) {
-    const { run, response, failure } = await f.capture(mode);
+    const { run, capture, response, failure } = await f.capture(mode);
     assert.equal(failure, null);
     assert.equal(response.status, 'complete');
+    if (mode === 'capture-evidence-no-echo') assert.equal(capture.promptDelivery, 'sent');
     assert.deepEqual(run.usage.observations.map(row => row.scope), ['single-submission']);
   }
 });

@@ -948,11 +948,14 @@ export function compareAuditProfileSettings(before, after) {
 }
 
 /** Private continuity token; v2 adds complete native sync-manifest content protection, never credentials. */
-export function auditSettingsIdentity(snapshot) {
+export function auditSettingsIdentity(snapshot, { forTaskReuse = false } = {}) {
   const saved = snapshot && settingsBySnapshot.get(snapshot);
   if (saved?.status !== 'ready') return null;
-  const entries = [...saved.records].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+  // Credential refresh is not a harness variation. Keep auth in all runtime preservation checks.
+  const entries = [...saved.records]
+    .filter(([path]) => !forTaskReuse || !/^\$CODEX_HOME\/auth\.json(?:\/|$)/.test(path))
+    .sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
   const hasContent = entries.some(([, value]) => value.startsWith(`["${SYNC_MANIFEST_RECORD}",`));
-  return { algorithm: hasContent ? 'sha256-settings-metadata-v2' : 'sha256-file-stat-metadata-v1',
+  return { algorithm: forTaskReuse ? 'sha256-task-settings-v1' : hasContent ? 'sha256-settings-metadata-v2' : 'sha256-file-stat-metadata-v1',
     digest: createHash('sha256').update(JSON.stringify(entries)).digest('hex') };
 }

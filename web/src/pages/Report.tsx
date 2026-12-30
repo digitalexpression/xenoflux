@@ -242,14 +242,26 @@ export function Report() {
             <section aria-labelledby="report-measurements-heading" className="flex flex-col gap-2">
               <h2 id="report-measurements-heading" className="text-heading">Recorded time and usage</h2>
               <MeasurementSummary data={data} />
+              {data.usageComparison ? <p className="hint">
+                {data.usageComparison.status === 'comparable' && data.usageComparison.inputDelta !== null
+                  ? <strong>Input tokens, B compared with A: {data.usageComparison.inputDelta.toLocaleString('en-GB', { signDisplay: 'exceptZero' })}
+                    {data.usageComparison.inputPercentDelta !== null ? ` (${data.usageComparison.inputPercentDelta.toLocaleString('en-GB', { maximumFractionDigits: 2, signDisplay: 'exceptZero' })}%)` : ''}. </strong>
+                  : null}
+                {data.usageComparison.reason}
+              </p> : null}
               <Link to={workspaceTo('#time')} className="text-ui self-start" preventScrollReset>Compare time and tokens</Link>
             </section>
             <section aria-labelledby="report-behavior-heading" className="flex flex-col gap-2">
               <h2 id="report-behavior-heading" className="text-heading">Observed differences</h2>
               <BehaviorSummary data={data} toEvidence={workspaceTo} />
+              {data.sessionControls?.rows.some(row => row.id.startsWith('temporary-')) ?
+                <Link className="text-ui self-start" to={workspaceTo('#report-harness')} preventScrollReset>Inspect temporary changes and observed behavior</Link> : null}
             </section>
             {info?.mode === 'engine' && ref === data.ref
               ? <ComparisonDecision key={ref} refId={ref} profiles={[data.a.profile, data.b.profile]} /> : null}
+            {info?.mode === 'engine' && ref === data.ref
+              ? <Link className="btn btn-secondary self-start" to={`/runs/new?from=${encodeURIComponent(ref)}`}>Try another setup</Link>
+              : null}
             <div className="orbit-summary">
             <SessionBridge key={ref} data={data} search={workspaceSearch} />
             <EvidenceGroup id="run-facts" name="Run facts" icon={GitCompareArrows} open>
@@ -450,10 +462,16 @@ function MeasurementSummary({ data }: { data: View }) {
     if (measurement?.usageStatus === 'unvalidated') return 'Unvalidated';
     return 'Unavailable';
   };
+  const input = (side: Side) => {
+    const measurement = data.usageComparison?.[side];
+    return measurement?.counters.input != null ? measurement.counters.input.toLocaleString('en-GB') : 'Unavailable';
+  };
   const available = (value: string | undefined) => !value || value === '—' ? 'Unavailable' : value;
   return <PairRows label="Recorded time and usage" names={[data.a.profile, data.b.profile]} rows={[
     { name: time?.name ?? 'Recorded time span', a: available(time?.a), b: available(time?.b),
       scope: time?.scope, caveat: time?.caveat },
+    ...(data.usageComparison?.a || data.usageComparison?.b ? [{ name: 'Measured input tokens', a: input('a'), b: input('b'),
+      scope: { a: data.usageComparison.a?.scope ?? 'Unknown scope', b: data.usageComparison.b?.scope ?? 'Unknown scope' } }] : []),
     { name: 'Whole-workflow tokens', a: tokenText('a'), b: tokenText('b'),
       caveat: 'A token comparison needs compatible accounting and complete coverage on both sides.' },
   ]} />;
@@ -465,7 +483,10 @@ function BehaviorSummary({ data, toEvidence }: {
   data: View; toEvidence: (hash: string) => { hash: string; search: string };
 }) {
   const findings = data.behaviorFindings ?? [];
-  const events = comparisonFacts(data).filter(fact => eventFindings.has(fact.name) && fact.status === 'different')
+  const observations = data.sessionControls?.rows.filter(row => row.status === 'different'
+    && ['submitted-answers', 'temporary-delegation', 'output-observed'].includes(row.id))
+    .map(row => ({ ...row, target: '#report-harness' })) ?? [];
+  const events = [...observations, ...comparisonFacts(data).filter(fact => eventFindings.has(fact.name) && fact.status === 'different')]
     .slice(0, Math.max(0, 4 - findings.length));
   if (!findings.length && !events.length)
     return <p className="hint">No behavioral difference could be established from the available evidence.</p>;

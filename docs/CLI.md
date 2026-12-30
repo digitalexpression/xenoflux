@@ -217,6 +217,14 @@ and Copilot modes manual/assisted. Omitted choices inherit supported defaults;
 CLI experiments have no interactive approval queue. Use the app for individual
 native approval requests. Requested model/effort and observed settings remain separate.
 
+For a run-only change, add `temporary` to an explicit profile selection, for example
+`{"name":"Research","sideId":"a","temporary":{"instructions":"Keep the public API.","workflow":"solo"}}`.
+All three fields are optional. `instructions` accepts up to 8 KiB of text.
+`workflow` accepts `solo` or `delegated`. Both append guidance to the shared task.
+Codex CLI also accepts `outputMode` set to `conventional` or `compact` for a
+compatible project wrapper. See [Compare a task](GUIDE.md#compare-a-task)
+for delivery and observation limits.
+
 Each setup/check command has a unique name and `argv`, without a shell; at most
 20 of each, default timeout 60 seconds and maximum one hour. Durations default
 to 15 minutes per side and a derived experiment bound, each capped at 24 hours;

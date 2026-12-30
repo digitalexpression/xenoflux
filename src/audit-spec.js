@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { validateAuditQuality } from './audit-quality.js';
 import { validateCaptureRequirements } from './audit-evidence.js';
 import { isAuditEvidencePath, readAuditFileGlobs } from './audit-file-scope.js';
+import { validateAuditTemporary } from './audit-temporary.js';
 
 const plain = (value, limit = 4096) => typeof value === 'string' && value.trim().length > 0
   && value.length <= limit && !/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(value);
@@ -124,7 +125,7 @@ export function validateAuditSpec(value) {
   const names = new Set();
   const profiles = value.profiles.map(selection => {
     const profile = typeof selection === 'string' ? { name: selection } : selection;
-    allowed(profile, ['name', 'client', 'executable', 'version', 'skills', 'nativeConfig', 'sideId', 'execution'], 'profile selection');
+    allowed(profile, ['name', 'client', 'executable', 'version', 'skills', 'nativeConfig', 'sideId', 'execution', 'temporary'], 'profile selection');
     if (profile.client !== undefined && !['codex', 'claude-code', 'copilot'].includes(profile.client))
       throw new Error('Choose a supported native client');
     const scopedName = plain(profile.name, 200) ? `${profile.client ?? 'codex'}:${profile.name.toLowerCase()}` : null;
@@ -144,12 +145,13 @@ export function validateAuditSpec(value) {
       throw new Error('Selected skills must be distinct plain names');
     const nativeConfig = validateAuditNativeConfig(profile.nativeConfig);
     const execution = validateExecution(profile.execution);
+    const temporary = validateAuditTemporary(profile.temporary);
     if (execution && (nativeConfig?.model !== undefined || nativeConfig?.model_reasoning_effort !== undefined))
       throw new Error('Choose one way to specify the model and reasoning effort');
     return { name: profile.name, ...(profile.client ? { client: profile.client } : {}), ...(profile.sideId ? { sideId: profile.sideId } : {}),
       ...(execution !== undefined ? { execution } : {}), ...(profile.executable ? { executable: profile.executable } : {}),
       ...(profile.version !== undefined ? { version: profile.version } : {}), skills: [...skills],
-      ...(nativeConfig !== undefined ? { nativeConfig } : {}) };
+      ...(nativeConfig !== undefined ? { nativeConfig } : {}), ...(temporary ? { temporary } : {}) };
   });
   allowed(value.limits ?? {}, ['runMs', 'experimentMs', 'outputBytes', 'maxRuns'], 'experiment limits');
   const nullableInteger = (selected, fallback, label) => selected === null ? null : integer(selected, fallback, 1, 86400000, label);

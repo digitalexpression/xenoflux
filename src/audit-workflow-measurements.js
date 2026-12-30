@@ -58,32 +58,42 @@ function workflowSpan(run) {
     timingNote: `Earliest to latest ${receipt ? 'locally observed' : 'recorded'} event across captured sessions. Concurrent agent spans are not added; this is not active working time.${gap}${clockNote}` };
 }
 
+export function workflowReplayComplete(run) {
+  const agents = Array.isArray(run?.agents) ? run.agents : [];
+  const sessions = Array.isArray(run?.sessionReplay?.sessions) ? run.sessionReplay.sessions : [];
+  return sessions.length > 0 && sessions.length === agents.length
+    && new Set(sessions.map(session => session?.id)).size === agents.length
+    && sessions.every(session => session && agents.some(agent => agent?.id === session.id && agent.parentId === session.parentId)
+      && (session.limits == null || Array.isArray(session.limits)
+        && !session.limits.some(limit => /^child-(discovery|count|depth)/.test(limit?.kind))));
+}
+
 /** Revalidate retained evidence; never promote a stored aggregate or sum display rows. */
 export function presentWorkflowMeasurements(run) {
   const agents = presentAgentMeasurements(run);
   const measured = agents.filter(agent => agent.counters.total !== null).length;
-  const usage = run?.source?.kind === 'native-rollout' ? projectRunRecordedUsage(run) : summarizeWorkflowUsage(run);
-  const complete = usage?.status === 'complete' && run?.coverage?.agents === 'complete';
-  const values = complete ? counters(usage.values) : blank();
-  const validated = complete && values.total !== null;
-  const sessions = Array.isArray(run?.sessionReplay?.sessions) ? run.sessionReplay.sessions : [];
-  const discoveryPartial = !sessions.length || sessions.length !== agents.length
-    || new Set(sessions.map(session => session.id)).size !== agents.length
-    || sessions.some(session => !agents.some(agent => agent.id === session.id && agent.parentId === session.parentId)
-      || (session.limits ?? []).some(limit => /^child-(discovery|count|depth)/.test(limit.kind)));
+  const recordedResponses = run?.source?.kind === 'native-rollout';
+  const usage = recordedResponses ? projectRunRecordedUsage(run) : summarizeWorkflowUsage(run);
+  const available = ['complete', 'partial'].includes(usage?.status) && run?.coverage?.agents === 'complete';
+  const values = available ? counters(usage.values) : blank();
+  const validated = available && values.total !== null;
+  const discoveryPartial = !workflowReplayComplete(run);
   const version = run?.source?.version ?? run?.source?.clientVersion;
   const client = clientNames.get(run?.clientIdentity?.client ?? run?.nativeReference?.client ?? run?.profile?.client
     ?? sourceClients.get(run?.source?.kind));
   const accountingTarget = client ? ` for ${client}${version ? ` ${version}` : ''}` : '';
   const reason = usage?.reason;
   const unverified = reason === 'accounting-contract-unverified' || reason === 'source-version-unsupported' || !usage;
-  const usageStatus = validated ? discoveryPartial ? 'partial' : 'validated' : unverified ? 'unvalidated' : 'unavailable';
-  const usageNote = validated
+  const usageStatus = validated ? discoveryPartial || recordedResponses ? 'partial' : 'validated'
+    : unverified ? 'unvalidated' : Object.values(values).some(value => value !== null) ? 'partial' : 'unavailable';
+  const usageNote = validated && recordedResponses
+    ? 'Validated counts for selected recorded responses. Earlier history and missing responses are outside this scope.'
+    : validated
     ? `Validated from independently owned session usage, counted once per captured session. Includes the main session and captured descendants; not billed cost.${discoveryPartial ? ' This captured total is not a validated whole-workflow total: additional native sessions cannot be ruled out.' : ''}`
     : unverified
       ? `Workflow token accounting${accountingTarget} has not been validated. Parent and child source counters are not added until their ownership and starting baselines are proven.`
       : `A complete workflow token total cannot be established from the retained evidence (${reason ?? 'agent coverage incomplete'}). Missing usage is not zero.`;
-  return { ...workflowSpan(run), counters: values, usageStatus, usageNote,
+  return { ...workflowSpan(run), counters: values, usageStatus, usageNote, recordedResponses,
     coverageNote: `${agents.length} captured sessions; ${measured} with reported token totals.${discoveryPartial ? ' Replay discovery is incomplete or unavailable; the replay alone does not prove that every child was found.' : ''}`,
     runnerDurationMs: safe(run?.metrics?.taskMs) };
 }

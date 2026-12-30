@@ -389,6 +389,12 @@ native discovery effects beside the control. Use saved projects as optional sugg
 Give each allowed file path or pattern its own line in the
 source textarea. The form ends with one Review before starting action.
 
+Keep saving and reusing a task secondary to preparing a comparison. Restoring
+shows missing fields and drift alongside the editable form. Suggestions need
+an explicit add action. Keep temporary changes collapsed until requested or
+restored. Swap overrides with their setup and show each side's added text in
+the preview. Keep the shared task visible once.
+
 Review leads with the engine's readiness and execution schedule, the no-checks consequence
 and the verification status. Show the exact task and pinned source above the paired
 settings, with an option to hide matches. Keep limits and command effects above one
@@ -417,6 +423,11 @@ Ratings preserve attribution, citations, disagreement and earlier versions with
 neutral verdicts. Use flat topic sections and equal-width peer annotations.
 Label a review of the report subject “This comparison”; keep its exact scope
 identifier in a disclosure.
+
+Offer harness review from a validated implementation judgment. Keep the judgment
+accessible from the second review. Separate cited observations, hypotheses and
+the next change. Show measurement limits alongside the counters and put wrapper
+hashes and individual command receipts behind a disclosure.
 
 Export pairs the retained evidence and opt-in content choices with a save summary.
 Name the destination, both files and current inclusion choices. Disable content

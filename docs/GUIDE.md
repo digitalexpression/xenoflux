@@ -249,7 +249,7 @@ and pasted excerpts are excluded.
 Choose a profile for each side and a repository, then describe one task.
 Optionally add acceptance criteria. For example, ask for a fix to a date parser
 and specify that it must reject invalid dates and keep the existing public API.
-Review the exact combined text both agents will receive. Both
+Review the shared task and any instructions added for each side. Both
 sides may use the same profile or different supported clients. Review the pinned
 commit, model/effort, permissions, limits and any setup/check commands before
 **Start 2 model runs**. Both sides run in parallel in separate copies of committed
@@ -261,6 +261,33 @@ values. Compare each side’s requested settings in the aligned rows. **Review b
 starting** checks the preparation and shows the pinned source and setup differences.
 Use **Hide matches** to focus on differences and unresolved values. Edit links
 return to the relevant section before requesting a fresh preview.
+
+**Save task** keeps a private copy of the task, acceptance criteria, file rules,
+repository, exact commit, commands and editable setup choices. You can save before
+running anything. Open **Use a saved task** to restore it. From an earlier run
+or report, **Try another setup** starts a fresh draft. Check any changes to HEAD
+or profile settings files. A file change can include a rewrite with identical values.
+A moved HEAD leaves the original commit selected. Imported
+sessions can lack the private task, source or checks. Fill in the missing fields,
+preview again and choose Start to create a new comparison. Earlier reports and
+reviews stay intact.
+
+**Draft criteria** gives you an editable checklist based on the form.
+**Suggest checks** looks for common Node, Rust, Go and Python project files at
+the selected commit. Both work locally. Review and add each suggestion you want.
+Saving a recipe does not authorize running it.
+
+Use **Temporary changes** under **Two setups** to try separate instructions or
+ask one agent to work solo and the other to delegate. The preview shows the text
+appended to each task. This leaves both profiles and the project's instruction
+files alone. A client can acknowledge a prompt or turn without following the
+guidance.
+Check **Delegated work** for observed child activity and completion.
+
+For a Codex CLI project with a compatible command wrapper, choose **Conventional**
+or **Compact** under **Command output**. Xenoflux sets `XFX_OUTPUT_MODE` for the
+agent shell only. The project supplies the renderer. Setup and verification
+commands use their usual environment. Commands can bypass the wrapper.
 
 No checks are selected automatically. Advanced settings let you set separate
 limits for setup commands and checks, from 1 to 60 whole minutes per command.
@@ -454,6 +481,22 @@ Copilot usage records. A startup entry establishes availability only. Claude
 main-loop and query counters overlap. Keep them separate. Copilot's latest
 request is only one observation. Missing child attribution stays unknown.
 
+The input percentage compares B with A only when both sides have verified,
+complete input counts for the same task and commit, with compatible Codex
+workflow accounting.
+A zero starting count has no percentage. Otherwise read the individual counts,
+their scope and the reason a comparison is unavailable. Reviewer usage stays
+separate. Answers submitted through Xenoflux include denials and exclude help
+outside the app.
+
+For output-mode runs, follow **Inspect temporary changes and observed behavior**.
+The command evidence uses the project's `bench.py` wrapper and `.bench-logs`
+receipts. Inspect original and returned byte counts, exit status, native result
+references and follow-up reads. Xenoflux keeps captured originals privately.
+Check rendering, bypasses and equal access to full logs independently. Missing
+or mismatched evidence cannot verify a mode, and shorter output alone cannot
+establish whole-task token savings.
+
 Setup fingerprints cover setup recipes and native overrides, which can include
 the model. A different fingerprint alone cannot identify a harness change, and
 matching fingerprints do not establish full historical equality. Export and reopen
@@ -525,6 +568,17 @@ content. Imported evidence can lack the private task or code. Missing evidence
 can limit the result to **Unclear**. Xenoflux checks citation references, while
 you judge the reasoning. Unsupported answers remain attributed text. A review
 never changes **Your choices**.
+
+After a validated implementation judgment, choose **Review the harness**.
+Add optional setup priorities, such as minimizing intervention while preserving
+maintainability. Preview the earlier judgment, setup identities, observed actions,
+time and scoped usage before starting this separate review. A setup recommendation
+requires a favorable implementation judgment and passing runner checks on verified
+task-end files. When both implementations are acceptable, either setup can
+qualify. An unclear code review leaves the setup choice open. A side that used
+fewer input tokens can still fail its checks. Read the measured result separately
+from the AI explanation, hypotheses and suggested change. You can
+try a setting from either side even when you rejected its code.
 
 From a comparison, choose **Review**, select a profile and its ordinary workspace,
 edit the prompt and choose the included content. **Preview review** shows frozen
