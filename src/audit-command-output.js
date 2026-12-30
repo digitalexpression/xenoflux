@@ -114,9 +114,14 @@ export function projectCommandOutput(value) {
   const observed = new Set(observations.filter(row => row.kind === 'native' && row.native).map(row => row.mode));
   const deviatedMode = (sentMode && sentMode !== value.requestedMode) || observations.some(row => row.status === 'deviated');
   const differentWrapper = wrapper.beforeSha256 && wrapper.taskEndSha256 && wrapper.beforeSha256 !== wrapper.taskEndSha256;
-  const reason = deviatedMode ? 'mode-mismatch' : differentWrapper ? 'wrapper-changed'
+  const recordedReason = deviatedMode ? 'mode-mismatch' : differentWrapper ? 'wrapper-changed'
     : reasons.includes(value.reason) && !['mode-mismatch', 'wrapper-changed'].includes(value.reason)
       ? value.reason : 'require-independent-verification';
+  // A single valid receipt can establish an observed mode, but cannot clear gaps elsewhere.
+  const incomplete = observations.length !== value.observations?.length || observations.some(row => !row.native);
+  const reason = recordedReason !== 'require-independent-verification' ? recordedReason
+    : incomplete ? 'incomplete-ledger'
+      : !wrapper.beforeSha256 || !wrapper.taskEndSha256 ? 'wrapper-unavailable' : recordedReason;
   return { schemaVersion: 1, requestedMode: value.requestedMode, sentMode,
     observedMode: observed.size === 1 ? observed.values().next().value : null,
     status: deviatedMode || differentWrapper ? 'deviated' : 'unknown',

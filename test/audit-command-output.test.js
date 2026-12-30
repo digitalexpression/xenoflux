@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beginCommandOutput, finishCommandOutput, projectCommandOutput, projectRunCommandOutput } from '../src/audit-command-output.js';
 import { validateAuditNativeConfig } from '../src/audit-spec.js';
+import { buildHarnessPacket } from '../src/audit-harness-review.js';
 import { exportAuditReport, readAuditReport } from '../src/audit-store.js';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -135,6 +136,24 @@ test('reopened evidence downgrades unsupported links and drops imported content'
     assert.ok(reopened.observations.every(row => row.status === 'unknown' && row.native === null));
     assert.doesNotMatch(JSON.stringify(reopened), /PRIVATE RAW OUTPUT/);
   }
+});
+
+test('one valid command cannot clear a broken receipt for harness review', async t => {
+  const { evidence } = await fixture(t, 'compact');
+  const left = boundRun(evidence);
+  const packet = () => buildHarnessPacket({ left, right: boundRun(evidence) }, { verdict: 'both' });
+  const blocked = () => packet().limitations.some(note => note.includes('Command output delivery'));
+  assert.equal(blocked(), false);
+  left.commandOutput = structuredClone(evidence);
+  left.commandOutput.observations[2].native = null;
+  assert.equal(blocked(), true);
+  const output = projectRunCommandOutput(left);
+  assert.equal(output.observedMode, 'compact');
+  assert.equal(output.reason, 'incomplete-ledger');
+  assert.deepEqual(output.observations.map(row => row.status), ['linked', 'linked', 'unknown']);
+  left.commandOutput = structuredClone(evidence);
+  delete left.commandOutput.wrapper;
+  assert.equal(blocked(), true);
 });
 
 test('receipt links stay bound to the selected mode and task-end files when reopening', async t => {
