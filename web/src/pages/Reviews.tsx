@@ -132,7 +132,7 @@ export function Reviews() {
               {activePreview ? <div className="flex flex-col gap-3" role="region" aria-label="Review preview">
                 <InfoNotice title="Bound to this report">
                   <p>Evidence fingerprint: <span className="font-mono wrap-anywhere">{activePreview.evidenceFingerprint}</span></p>
-                  <p>Allowed scope: {activePreview.claimScopes.join(' · ')}</p>
+                  <p>Allowed scope: <span className="font-mono wrap-anywhere">{activePreview.claimScopes.join(' · ')}</span></p>
                   <p>{activePreview.evidenceRefCount} frozen evidence references are available. Consistency: {activePreview.consistency}</p>
                 </InfoNotice>
                 {activePreview.topics.map(topic => (
