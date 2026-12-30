@@ -103,7 +103,8 @@ async function checkBranch(repository, branch) {
 // the pinned source, and applying only the setup delta afterward must recreate
 // task-end exactly. Line conflicts or dependencies on setup fail closed.
 async function prepareTransfer({ scratch, env, baseTree, setupTree, endTree, isolated, end }) {
-  const agentPatch = await patchBetween(scratch, setupTree, endTree, env);
+  // Capture used the task-end .gitattributes to format diff hunk headers.
+  const agentPatch = await patchBetween(scratch, setupTree, endTree, { ...env, GIT_ATTR_SOURCE: endTree });
   if (agentPatch.length !== isolated.isolatedPatchBytes || sha(agentPatch) !== isolated.isolatedPatchSha256)
     throw invalid('The isolated code changes do not match the retained originals.');
   if (!agentPatch.length) throw invalid('There are no verified code changes to adopt.');

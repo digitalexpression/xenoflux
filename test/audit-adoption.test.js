@@ -16,7 +16,7 @@ const setupText = sourceText.replace('setup=original', 'setup=temporary');
 const taskText = setupText.replace('quota=broken', 'quota=correct');
 const expected = sourceText.replace('quota=broken', 'quota=correct');
 
-async function fixture(t, { start = setupText, end = taskText } = {}) {
+async function fixture(t, { source = sourceText, start = setupText, end = taskText, attributes } = {}) {
   const root = await mkdtemp(join(await realpath(tmpdir()), 'xfx-adoption-test-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const repository = join(root, 'source'), store = new Store(join(root, 'store')), reportsRoot = join(root, 'reports');
@@ -25,7 +25,8 @@ async function fixture(t, { start = setupText, end = taskText } = {}) {
   git(repository, 'init', '-q', '-b', 'main');
   git(repository, 'config', 'user.name', 'Fixture');
   git(repository, 'config', 'user.email', 'fixture@example.com');
-  await writeFile(join(repository, 'app.txt'), sourceText);
+  await writeFile(join(repository, 'app.txt'), source);
+  if (attributes) await writeFile(join(repository, '.gitattributes'), attributes);
   await writeFile(join(repository, 'notes.txt'), 'original\n');
   git(repository, 'add', '.');
   git(repository, 'commit', '-qm', 'Pinned source');
@@ -81,6 +82,24 @@ test('retained inspection, patch export and new branch preserve source checkout,
   assert.equal(git(repository, 'symbolic-ref', 'HEAD'), 'refs/heads/main');
   assert.equal(await readFile(join(repository, 'app.txt'), 'utf8'), 'unsaved\n');
   assert.deepEqual(await readFile(join(repository, '.git', 'index')), index);
+});
+
+test('adoption respects the captured diff driver even after workspace cleanup', async t => {
+  const source = ['<?php', 'class Foo {', '    public function bar() {',
+    ...Array(12).fill('        // Existing context'), '        return 0;', '    }', '}', ''].join('\n');
+  const end = source.replace('return 0', 'return 1');
+  const { preview, adoption, directory, repository } = await fixture(t, {
+    source, start: source, end, attributes: 'app.txt diff=php\n',
+  });
+  assert.match((await preview('inspect')).patch, /@@ .*public function bar/);
+  await rm(directory, { recursive: true });
+  const save = await preview('export');
+  const { patchPath } = await adoption.apply({ previewToken: save.previewToken });
+  git(repository, 'apply', '--check', patchPath);
+  const create = await preview('branch', 'adopt/php');
+  const { commit } = await adoption.apply({ previewToken: create.previewToken });
+  assert.equal(git(repository, 'show', commit + ':app.txt') + '\n', end);
+  assert.equal(git(repository, 'status', '--porcelain'), '');
 });
 
 test('rejects overlapping setup changes that make the agent transfer ambiguous', async t => {
