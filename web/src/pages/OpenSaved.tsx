@@ -7,7 +7,7 @@ import { Loading, LoadError, Page, PageTitle } from '@/components/layout';
 import { ErrorPanel, WarningAlert } from '@/components/notices';
 import { Button } from '@/components/ui/button';
 import { useResource } from '@/lib/useResource';
-import { CopyButton } from './Report';
+import { CopyButton } from '@/components/copy-button';
 
 const MAX_BYTES = 60 * 1024 * 1024;
 const MAX_TRANSCRIPT_BYTES = 8 * 1024 * 1024;

@@ -80,8 +80,12 @@ for (const [theme, width] of [['light', 1280], ['dark', 1440]]) {
         String(original.counts.different), String(original.counts.same), String(original.counts.cannotCompare), '0',
       ]);
       await page.getByRole('button', { name: 'Hide analytical finding counts' }).click();
-      const factsBox = await facts.boundingBox();
-      expect(factsBox.y + factsBox.height).toBeLessThanOrEqual(900);
+      const result = page.getByRole('region', { name: 'Task result' });
+      await result.scrollIntoViewIfNeeded();
+      const [resultBox, factsBox] = await Promise.all([result.boundingBox(), facts.boundingBox()]);
+      expect(resultBox.y).toBeGreaterThanOrEqual(0);
+      expect(resultBox.y + resultBox.height).toBeLessThanOrEqual(900);
+      expect(resultBox.y + resultBox.height).toBeLessThan(factsBox.y);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
       await page.screenshot({ path: testInfo.outputPath(`report-${theme}-${width}.png`), animations: 'disabled' });
       await verification.getByRole('link', { name: 'View coverage and limits' }).click();

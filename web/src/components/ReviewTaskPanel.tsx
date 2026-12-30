@@ -19,13 +19,17 @@ const knownPreStartRefusals = new Set(['review-preview-stale', 'review-profile-c
   'job-capacity', 'review-workspace-busy', 'run-active', 'review-active', 'review-uncertain', 'review-task-source-mismatch']);
 
 const clientLabel = { codex: 'Codex', 'claude-code': 'Claude Code', copilot: 'Copilot CLI' };
+const recommendationLabel = {
+  'candidate-1': 'Candidate 1 (side A)', 'candidate-2': 'Candidate 2 (side B)',
+  neither: 'Neither implementation', unclear: 'Unclear',
+};
 const profileKey = (item: ReviewTaskOptions['profiles'][number]) => item.client ? `${item.client}:${item.name}` : item.name;
 
 const matchesProfile = (workspace: ReviewTaskOptions['workspaces'][number], profile: ReviewTaskOptions['profiles'][number] | undefined) =>
   (!workspace.profile || workspace.profile === profile?.name) && (!workspace.client || workspace.client === (profile?.client ?? 'codex'));
 
-export function ReviewTaskPanel({ refId, title, options, tasks, demo }: {
-  refId: string; title: string; options: ReviewTaskOptions; tasks: ReviewTaskSummary[]; demo: boolean;
+export function ReviewTaskPanel({ refId, title, options, tasks, demo, implementation }: {
+  refId: string; title: string; options: ReviewTaskOptions; tasks: ReviewTaskSummary[]; demo: boolean; implementation: boolean;
 }) {
   const navigate = useNavigate();
   const [search, setSearch] = useSearchParams();
@@ -40,8 +44,10 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo }: {
   const profile = selectedProfile?.name ?? '';
   const [cwd, setCwd] = useState(options.workspaces.find(item => item.available && matchesProfile(item, initialProfile))?.path ?? '');
   const [execution, setExecution] = useState<ExecutionSelection>({});
-  const [prompt, setPrompt] = useState(options.prompt);
+  const defaultPrompt = implementation ? options.implementationPrompt ?? '' : options.prompt;
+  const [prompt, setPrompt] = useState(defaultPrompt);
   const [includeContent, setIncludeContent] = useState(options.includeRecordedContent);
+  const [includeCheckOutput, setIncludeCheckOutput] = useState(false);
   const [capped, setCapped] = useState(options.defaults.timeoutMs !== null);
   const [timeoutMs, setTimeoutMs] = useState(options.defaults.timeoutMs ?? 60000);
   const [preview, setPreview] = useState<ReviewTaskPreview | null>(null);
@@ -66,6 +72,8 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo }: {
   const base = `/api/reports/${encodeURIComponent(refId)}/review-tasks`;
   const setBusyNow = (value: boolean) => { busyRef.current = value; setBusy(value); };
   const inputChanged = () => { setPreview(null); setError(null); };
+  const reviewTitle = implementation ? 'Review implementations' : 'Review this comparison';
+  const formSearch: Record<string, string> = implementation ? { new: '1', implementation: '1' } : {};
 
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   useEffect(() => { if (error) formError.current?.focus(); }, [error]);
@@ -80,9 +88,9 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo }: {
     const selected = options.profiles.find(item => item.ready) ?? options.profiles[0];
     if (!selected) return;
     setProfile(profileKey(selected)); setCwd(options.workspaces.find(item => item.available && matchesProfile(item, selected))?.path ?? '');
-    setPrompt(options.prompt); setIncludeContent(options.includeRecordedContent);
+    setPrompt(defaultPrompt); setIncludeContent(options.includeRecordedContent);
     setCapped(options.defaults.timeoutMs !== null); setTimeoutMs(options.defaults.timeoutMs ?? 60000);
-  }, [options]);
+  }, [options, defaultPrompt]);
 
   const refreshTask = useCallback(async (id: string, epoch = taskEpoch.current) => {
     try {
@@ -132,11 +140,14 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo }: {
     if (busyRef.current) return;
     setBusyNow(true); setError(null);
     const sourceRef = refId;
-    const request: ReviewTaskRequest = { profile, execution, ...(selectedProfile?.client ? { client: selectedProfile.client } : {}), ...(cwd ? { cwd } : {}), prompt, includeRecordedContent: includeContent, timeoutMs: capped ? timeoutMs : null };
+    const request: ReviewTaskRequest = { profile, execution, ...(selectedProfile?.client ? { client: selectedProfile.client } : {}),
+      ...(cwd ? { cwd } : {}), prompt, includeRecordedContent: !implementation && includeContent, timeoutMs: capped ? timeoutMs : null,
+      ...(implementation ? { implementation: true, includeCheckOutput } : {}) };
     try {
       const result = await apiPost<ReviewTaskPreview>(`${base}/preview`, request);
+      if (implementation && result.ready && !result.implementation) throw new Error('The review preview did not include the implementation packet.');
       if (mounted.current && refIdRef.current === sourceRef) setPreview(result);
-    } catch (reason) { if (mounted.current && refIdRef.current === sourceRef) setError(reason instanceof ApiError ? reason.message : String(reason)); }
+    } catch (reason) { if (mounted.current && refIdRef.current === sourceRef) setError(reason instanceof Error ? reason.message : String(reason)); }
     finally { if (mounted.current) setBusyNow(false); }
   }
 
@@ -144,7 +155,7 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo }: {
     if (!preview?.ready || !preview.previewToken || busyRef.current) return;
     const token = preview.previewToken;
     setBusyNow(true); setError(null); setActionError(null); pendingStartId.current = token;
-    setTask(null); setTaskError(null); setSearch({ task: token }, { replace: true });
+    setTask(null); setTaskError(null); setSearch({ ...formSearch, task: token }, { replace: true });
     try {
       const started = await apiPost<ReviewTaskStartResponse>(base, { previewToken: token });
       if (!mounted.current || pendingStartId.current !== token || taskIdRef.current !== token) return;
@@ -152,13 +163,13 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo }: {
       window.dispatchEvent(new Event('xenoflux-info-changed'));
       setPreview(null);
       setPollRevision(value => value + 1);
-      navigate(`/reports/r.${encodeURIComponent(started.id)}/reviews?task=${encodeURIComponent(started.id)}`, { replace: true });
+      navigate(`/reports/r.${encodeURIComponent(started.id)}/reviews?task=${encodeURIComponent(started.id)}${implementation ? '&implementation=1' : ''}`, { replace: true });
     } catch (reason) {
       if (!mounted.current || pendingStartId.current !== token || taskIdRef.current !== token) return;
       pendingStartId.current = null;
       const message = reason instanceof ApiError ? reason.message : String(reason);
       if (reason instanceof ApiError && (knownPreStartRefusals.has(reason.code) || reason.code?.startsWith('catalog-'))) {
-        setSearch({}, { replace: true }); setTask(null); setTaskError(null); setPreview(null); setError(message);
+        setSearch(formSearch, { replace: true }); setTask(null); setTaskError(null); setPreview(null); setError(message);
       } else {
         startOutcomeUnknown.current = true;
         setActionError(`${message} The start outcome is unknown. The task ID remains in the URL; reconnect to check it. No automatic retry was sent.`);
@@ -190,9 +201,13 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo }: {
     } finally { if (taskIdRef.current === taskId && taskEpoch.current === epoch) { setBusyNow(false); setPollRevision(value => value + 1); } }
   }
 
+  const assessment = task?.implementation;
+  const recommendation = assessment?.recommendation;
+  const disclosure = preview?.implementation;
+
   if (taskId) return <section className="review-task flex flex-col gap-4 min-w-0 wrap-anywhere" aria-labelledby="review-task-state">
     <div className="flex flex-wrap items-baseline justify-between gap-2">
-      <h2 id="review-task-state" className="text-heading">Review task</h2>
+      <h2 id="review-task-state" className="text-heading">{assessment || implementation ? 'Implementation review' : 'Review task'}</h2>
       {task ? <span className="meta" role="status" aria-live="polite">{labels[task.status]}</span> : null}
     </div>
     {taskError ? <ErrorPanel title="Review task unavailable" actions={<Button variant="secondary" disabled={busy} onClick={reconnectTask}>Retry connection</Button>}>{taskError}</ErrorPanel> : null}
@@ -207,10 +222,27 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo }: {
       {task.pendingRequests.length && task.status !== 'waiting-for-user' ? <InfoNotice title="Native request unavailable"><p>The saved request is not waiting in a live native session and cannot be replayed.</p></InfoNotice> : null}
       {task.pendingRequests.filter(request => task.status === 'waiting-for-user' && !unavailableRequests.includes(request.requestId)).map(request => <NativeReviewRequest key={request.requestId} request={request} busy={busy || task.pendingRequests[0]?.requestId !== request.requestId} onRespond={(response: ReviewTaskDecision) => respond(request, response)} />)}
       {unavailableRequests.length ? <InfoNotice title="Native request unavailable"><p>This request is no longer active. No response was submitted; it cannot be replayed.</p></InfoNotice> : null}
+      {assessment && terminal.has(task.status) ? <section className="panel flex flex-col gap-2" aria-labelledby="implementation-recommendation">
+        <h3 id="implementation-recommendation" className="text-body font-semibold">Reviewer recommendation</h3>
+        {recommendation ? <>
+          <p className="text-ui font-semibold">{recommendationLabel[recommendation.verdict]}</p>
+          <p className="text-ui whitespace-pre-wrap">{recommendation.reason}</p>
+          {recommendation.citations.length ? <p className="text-ui">Evidence cited <span className="font-mono">{recommendation.citations.join(' · ')}</span></p> : null}
+        </> : <p className="text-ui font-semibold">No validated recommendation</p>}
+        {assessment.note ? <p className="hint">{assessment.note}</p> : null}
+        <p className="hint">Your code and setup choices are saved separately on the comparison.</p>
+        {assessment.limitations.length ? <ul className="text-ui list-disc pl-5">{assessment.limitations.map((limit, index) => <li key={index}>{limit}</li>)}</ul> : null}
+        {assessment.packet ? <Disclosure label="Show frozen evidence packet" expandedLabel="Hide frozen evidence packet">
+          <pre className="font-mono text-ui whitespace-pre-wrap wrap-anywhere overflow-auto max-h-96">{assessment.packet}</pre>
+        </Disclosure> : null}
+      </section> : null}
       {task.response ? <section className="review-response panel flex flex-col gap-3" aria-labelledby="review-task-response">
         <h3 id="review-task-response" className="text-body font-semibold">{task.response.status === 'complete' ? 'Captured response' : task.response.status === 'partial' ? 'Partial response' : 'Response unavailable'}</h3>
-        {task.response.text ? <div className="text-ui whitespace-pre-wrap break-words">{task.response.text}</div> : <p className="text-ui">{task.response.reason ?? 'No response text was captured.'}</p>}
-        <p className="hint">Natural-language output is shown as captured; it does not create ratings or a verdict.</p>
+        {task.response.text && recommendation ? <Disclosure label="Show captured text" expandedLabel="Hide captured text">
+          <div className="text-ui whitespace-pre-wrap break-words">{task.response.text}</div>
+        </Disclosure> : task.response.text ? <div className="text-ui whitespace-pre-wrap break-words">{task.response.text}</div>
+          : <p className="text-ui">{task.response.reason ?? 'No response text was captured.'}</p>}
+        {!assessment ? <p className="hint">Natural-language output is shown as captured; it does not create ratings or a verdict.</p> : null}
       </section> : null}
       {task.error ? <ErrorPanel title="Review task did not complete">{task.error}</ErrorPanel> : null}
       <Disclosure label="Show run details" expandedLabel="Hide run details">
@@ -241,14 +273,28 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo }: {
         {task && !terminal.has(task.status) ? <Button variant="secondary" busy={busy} busyLabel="Cancelling…" onClick={() => void cancel()}>Cancel review</Button> : null}
       </div>
     </> : null}
-    {task?.sourceRef && task.sourceRef !== refId ? <Link className="btn self-start" to={`/reports/${encodeURIComponent(task.sourceRef)}/reviews`}>Open source report reviews</Link> : null}
-    <Button variant="secondary" disabled={busy} onClick={() => { setPreview(null); setSearch({}); setTask(null); }}>Return to review form</Button>
+    {task?.sourceRef && task.sourceRef !== refId ? <Link className="btn self-start" to={`/reports/${encodeURIComponent(task.sourceRef)}/reviews${assessment || implementation ? '?new=1&implementation=1' : ''}`}>Open source report reviews</Link> : null}
+    <Button variant="secondary" disabled={busy} onClick={() => {
+      if (assessment && task?.sourceRef) {
+        navigate(`/reports/${encodeURIComponent(task.sourceRef)}/reviews?new=1&implementation=1`);
+      } else {
+        setPreview(null); setSearch(formSearch); setTask(null);
+      }
+    }}>Return to review form</Button>
   </section>;
 
-  if (!options.profiles.length) return <section className="panel flex flex-col gap-3" aria-labelledby="start-review"><h2 id="start-review" tabIndex={-1} className="text-heading">Review this comparison</h2><WarningAlert title="No profiles available">Configure a profile before starting an ordinary review task.</WarningAlert></section>;
+  if (!options.profiles.length) return <section className="panel flex flex-col gap-3" aria-labelledby="start-review"><h2 id="start-review" tabIndex={-1} className="text-heading">{reviewTitle}</h2><WarningAlert title="No profiles available">Configure a profile before starting a review task.</WarningAlert></section>;
+  if (implementation && !options.implementationPrompt) return <section className="panel flex flex-col gap-3" aria-labelledby="start-review">
+    <h2 id="start-review" tabIndex={-1} className="text-heading">{reviewTitle}</h2><InfoNotice title="Implementation review unavailable">
+      <p>Open the comparison review to work with the report evidence available here.</p>
+      <Link className="link" to={`/reports/${encodeURIComponent(refId)}/reviews?new=1`}>Review this comparison</Link>
+    </InfoNotice>
+  </section>;
   return <section className="review-preparation flex flex-col gap-4 min-w-0 wrap-anywhere" aria-labelledby="start-review">
-    <h2 id="start-review" tabIndex={-1} className="text-heading">Review this comparison</h2>
-    <p className="text-ui">Choose a profile and its normal workspace, inspect the prompt and retained report content, then preview the exact inputs. No model starts until you select Start review.</p>
+    <h2 id="start-review" tabIndex={-1} className="text-heading">{reviewTitle}</h2>
+    <p className="text-ui">{implementation
+      ? 'Choose a reviewer, then preview the task, candidate changes, and check evidence available for this comparison.'
+      : 'Choose a profile and its normal workspace, inspect the prompt and retained report content, then preview the exact inputs. No model starts until you select Start review.'}</p>
     {demo ? <SimulatedNote>The demo uses this same form and shows a simulated review result. No model task starts.</SimulatedNote> : null}
     <form className="review-prepare-grid" onSubmit={prepare}>
       <div className="review-prepare-fields panel flex flex-col gap-4"><div className="review-profile-fields">
@@ -265,7 +311,9 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo }: {
       <ExecutionFields profile={profile} client={selectedProfile?.client} workspace={cwd} allowPermissionMode={false} value={execution} disabled={busy} onChange={value => { setExecution(value); inputChanged(); }} />
       <div><label htmlFor="review-prompt" className="field-label">Review prompt</label><textarea id="review-prompt" className="input" rows={6} value={prompt} disabled={busy} onChange={event => { setPrompt(event.target.value); inputChanged(); }} /></div>
       </div><section className="review-prepare-limits panel flex flex-col gap-4" aria-labelledby="review-content-limits"><h3 id="review-content-limits" className="text-body font-semibold">Content and limits</h3>
-      <label className="flex gap-2 items-start text-ui"><input type="checkbox" checked={includeContent} disabled={busy} onChange={event => { setIncludeContent(event.target.checked); inputChanged(); }} />Include recorded report content</label>
+      {implementation
+        ? <label className="flex gap-2 items-start text-ui"><input type="checkbox" checked={includeCheckOutput} disabled={busy} onChange={event => { setIncludeCheckOutput(event.target.checked); inputChanged(); }} />Include retained, redacted check output</label>
+        : <label className="flex gap-2 items-start text-ui"><input type="checkbox" checked={includeContent} disabled={busy} onChange={event => { setIncludeContent(event.target.checked); inputChanged(); }} />Include recorded report content</label>}
       <fieldset className="flex flex-col gap-2"><legend className="field-label">Model turn time limit</legend>
         <label className="flex gap-2 items-center text-ui"><input type="radio" name="review-time-cap" checked={!capped} disabled={busy} onChange={() => { setCapped(false); inputChanged(); }} />No time cap (default)</label>
         <label className="flex flex-wrap gap-2 items-center text-ui"><input type="radio" name="review-time-cap" checked={capped} disabled={busy} onChange={() => { setCapped(true); inputChanged(); }} />Limit to <input aria-label="Time limit in minutes" className="input w-24" type="number" min={1} max={1440} value={Math.max(1, Math.round(timeoutMs / 60000))} onChange={event => { setTimeoutMs(Math.max(60000, Number(event.target.value) * 60000)); setCapped(true); inputChanged(); }} disabled={!capped || busy} /> minutes</label>
@@ -277,6 +325,9 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo }: {
     {preview ? <section ref={previewPanel} tabIndex={-1} className="review-preview panel flex flex-col gap-4" role="region" aria-label="Review task preview">
       <h3 className="text-body font-semibold">Review preview · {preview.title}</h3>
       {!preview.ready ? <WarningAlert title={preview.blocked?.title ?? 'Review is not ready'}>{preview.blocked?.reason ?? 'Resolve the reported issue before starting.'}</WarningAlert> : null}
+      {disclosure?.overlap.length ? <WarningAlert title="Reviewer used in the comparison">
+        <p>This reviewer uses the same client and profile as {disclosure.overlap.length === 2 ? 'both sides' : `side ${disclosure.overlap[0]}`}.</p>
+      </WarningAlert> : null}
       <section className="review-preview-inputs flex flex-col gap-2" aria-labelledby="exact-review-inputs"><h4 id="exact-review-inputs" className="text-body font-semibold">Exact task inputs</h4>
         <p>Source comparison: {title} · report reference <span className="font-mono">{refId}</span></p>
         <p>Profile: <span className="font-mono">{preview.profile}</span>{preview.client ? ` · ${clientLabel[preview.client]}` : ''}
@@ -288,10 +339,22 @@ export function ReviewTaskPanel({ refId, title, options, tasks, demo }: {
         <p>Recorded content: {preview.contentChoice}</p>
         <p>{preview.summary}</p>
         <p>Effective prompt (sent unchanged):</p><pre className="font-mono text-ui whitespace-pre-wrap break-words">{preview.effectivePrompt}</pre>
+        {disclosure ? <>
+          <p>Candidate 1 corresponds to side A. Candidate 2 corresponds to side B.</p>
+          <Disclosure label="Show exact evidence packet" expandedLabel="Hide evidence packet">
+            <pre className="font-mono text-ui whitespace-pre-wrap wrap-anywhere overflow-auto max-h-96">{disclosure.packet}</pre>
+          </Disclosure>
+          {disclosure.limitations.length ? <ul className="text-ui list-disc pl-5">{disclosure.limitations.map((limit, index) => <li key={index}>{limit}</li>)}</ul> : null}
+        </> : null}
       </section>
       <section className="review-section flex flex-col gap-2" aria-labelledby="review-scope-limits"><h4 id="review-scope-limits" className="text-body font-semibold">Scope and limits</h4>
-        <p>The task uses normal native history and runtime behavior. The prompt refers to this report; it does not isolate the session from other files or local tools.</p>
-        <p>Redacting recorded session content does not remove private prose or code from report files that are included.</p>
+        {disclosure ? <>
+          <p>The prompt asks the reviewer to read the packet without making changes. Actual access to the workspace, other files, and tools follows the selected profile’s native permissions.</p>
+          <p>Xenoflux retains the comparison separately for reopening. The evidence packet may include private prose and code.</p>
+        </> : <>
+          <p>The task uses normal native history and runtime behavior. The prompt refers to this report; it does not isolate the session from other files or local tools.</p>
+          <p>Redacting recorded session content does not remove private prose or code from report files that are included.</p>
+        </>}
         <div className="review-effects">
           <div><h5 className="text-ui font-semibold">Will do</h5><ul className="text-ui list-disc pl-5">{preview.willDo.map(item => <li key={item}>{item}</li>)}</ul></div>
           <div><h5 className="text-ui font-semibold">Will not do</h5><ul className="text-ui list-disc pl-5">{preview.never.map(item => <li key={item}>{item}</li>)}</ul></div>

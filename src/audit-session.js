@@ -1250,6 +1250,15 @@ export async function auditNativeSession(store, profileName, id, options = {}) {
     hooks: root.hookCoverage ?? 'unavailable',
     workspaceDiff: root.artifacts.length ? 'partial' : 'unavailable', outcome: root.outcomeClaim ? 'partial' : 'unavailable' };
   base.outcome = root.outcomeClaim ? { status: 'claim-recorded', checks: [], claim: root.outcomeClaim } : { status: 'unverified', checks: [] };
+  function finish() {
+    if (options.includeReplay) base.sessionReplay = normalizeSessionReplay({ schemaVersion: 1, kind: 'session-replay', sessions: replaySessions });
+    if (recordedUsageAccounting(root.source?.clientVersion))
+      base.usage.recorded = deriveRecordedUsage({ rootAgentId: id, source: base.source, threads: recordedThreads });
+    return base;
+  }
+  // Session-card previews use only the selected source. Agent coverage stays
+  // partial. Inspections and reports still discover and verify linked histories.
+  if (options.previewRootOnly === true) return finish();
   // Child discovery is bounded and strictly same-home. It requires both index
   // parent metadata and a child rollout header plus positively-owned turn evidence.
   try {
@@ -1369,10 +1378,7 @@ export async function auditNativeSession(store, profileName, id, options = {}) {
     if (base.skills.length) base.coverage.skills = 'partial';
   } catch { base.warnings.push('Same-home child discovery is unavailable.'); base.coverage.agents = 'partial';
     base.coverage.tools = 'partial'; base.coverage.mcp = 'partial'; base.coverage.hooks = 'partial'; if (base.status === 'ready') base.status = 'partial'; }
-  if (options.includeReplay) base.sessionReplay = normalizeSessionReplay({ schemaVersion: 1, kind: 'session-replay', sessions: replaySessions });
-  if (recordedUsageAccounting(root.source?.clientVersion))
-    base.usage.recorded = deriveRecordedUsage({ rootAgentId: id, source: base.source, threads: recordedThreads });
-  return base;
+  return finish();
 }
 
 async function safeSessionDirectory(path) {

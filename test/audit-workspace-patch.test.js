@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { exportAuditReport, projectReportResourceProvenance, readAuditReport } from '../src/audit-store.js';
 import { applyAuditReviewSubmission, buildAuditReviewPacket } from '../src/audit-review.js';
 import { compareAuditRuns } from '../src/audit-report.js';
-import { captureAuditWorkspacePatch, projectAuditWorkspacePatch } from '../src/audit-workspace-patch.js';
+import { captureAuditImplementationPatch, captureAuditWorkspacePatch, projectAuditWorkspacePatch } from '../src/audit-workspace-patch.js';
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const taskEndFingerprint = 'a'.repeat(64), baselineFingerprint = 'b'.repeat(64);
@@ -79,6 +79,32 @@ test('omits binary, invalid UTF-8, empty and over-limit task-end patches explici
   const projectedPartial = projectAuditWorkspacePatch(partialSource, partialBinding);
   assert.deepEqual(projectedPartial.sourceBaseline, { commit: sourceBaseline.commit, tree: null });
   assert.deepEqual(projectAuditWorkspacePatch(projectedPartial, partialBinding), projectedPartial);
+});
+
+test('preserves isolated patch provenance through export and source-free reopen', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'xfx-implementation-patch-'));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  const sourceBytes = Buffer.from('original raw snapshot against the repository commit');
+  const patch = Buffer.from('diff --git a/test/example.js b/test/example.js\n@@ -1 +1 @@\n-setup context\n+implementation\n');
+  const patchContent = captureAuditImplementationPatch({
+    fingerprint: taskEndFingerprint, patchSha256: hash(sourceBytes), patchBytes: sourceBytes.length,
+  }, baselineFingerprint, sourceBaseline, {
+    patch, paths: ['test/example.js'], postSetupTree: '3'.repeat(40), taskEndTree: '4'.repeat(40),
+  });
+  const report = subject(patchContent, sourceBytes);
+  const exported = await exportAuditReport(report, { output: join(directory, 'available.json'), includeReplayContent: true });
+  const reopened = await readAuditReport(exported.evidencePath);
+  assert.deepEqual(reopened.workspace.taskEnd.patchContent, patchContent);
+  const defaultExport = await exportAuditReport(report, { output: join(directory, 'default.json') });
+  const defaultReopen = await readAuditReport(defaultExport.evidencePath);
+  const omitted = defaultReopen.workspace.taskEnd.patchContent;
+  assert.equal(omitted.reason, 'recorded-content-not-included');
+  assert.equal(omitted.isolatedPatchSha256, hash(patch));
+  assert.deepEqual(omitted.testPaths, ['test/example.js']);
+  assert.equal(Object.hasOwn(omitted, 'text'), false);
+
+  const unverified = { ...report, workspace: { taskEnd: { ...report.workspace.taskEnd, captureComplete: false } } };
+  await assert.rejects(exportAuditReport(unverified, { output: join(directory, 'unverified.json') }), /Invalid isolated task-end patch evidence/);
 });
 
 test('recorded-content export omits by default, preserves on opt-in, reopens source-free and refuses to strip reviewed patches', async t => {

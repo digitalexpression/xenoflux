@@ -9,7 +9,7 @@ const claude = (...values) => ({ source: { kind: 'claude-agent-sdk' }, usage: { 
 test('Claude submission totals include each disjoint input category and output', () => {
   const usage = presentReportedUsage(claude({ input_tokens: 4, cache_read_input_tokens: 31_966,
     cache_creation_input_tokens: 15_879, output_tokens: 130 }));
-  assert.equal(usage.scope, 'Claude task submission');
+  assert.equal(usage.scope, 'Claude main loop');
   assert.deepEqual(usage.counters, { input: 47_849, uncachedInput: 4, cacheRead: 31_966, cacheWrite: 15_879,
     output: 130, reasoning: null, total: 47_979 });
 });

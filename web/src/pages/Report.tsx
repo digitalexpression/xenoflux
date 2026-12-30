@@ -1,9 +1,15 @@
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { isSessionMessage } from '@/lib/session-message';
+import { pairForReport, setTrayPair, useTray } from '@/lib/tray';
+import { CopyButton } from '@/components/copy-button';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router';
-import { Activity, ChevronRight, ClipboardCheck, Download, FileCheck2, GitCompareArrows, Layers3, ShieldHalf, type LucideIcon } from 'lucide-react';
+import { ArrowLeftRight, Activity, ChevronRight, ClipboardCheck, Download, FileCheck2, GitCompareArrows, Layers3, ShieldHalf, type LucideIcon } from 'lucide-react';
 import { apiGet } from '@/api/client';
 import type { Report as View, SessionReplay, Side, ComparisonLabel } from '@/api/types';
+import { comparisonFacts, RecordedTools, SessionBridge, SaveComparison } from '@/components/session-bridge';
+import { ComparisonDecision } from '@/components/comparison-decision';
 import { InspectSessionButton } from '@/components/inspect-session-button';
+import { ContextPressure } from '@/components/session-harness';
 import { SessionReplayView, type ReplayHandle } from '@/components/session-replay';
 import { ComparisonBadge, StatusBadge, TagPill } from '@/components/badges';
 import { Disclosure } from '@/components/controls';
@@ -21,7 +27,7 @@ import { SessionControlsComparison } from '@/components/session-controls-compari
 
 const EVIDENCE = '#report-overview';
 const REPLAY = '#report-activity';
-const evidenceAnchors = new Set(['#run-facts', '#conditions', '#report-harness', '#report-source', '#time', '#responses', '#outcome', '#assessment']);
+const evidenceAnchors = new Set([EVIDENCE, '#report-tools', '#report-prompts', '#report-context', '#run-facts', '#conditions', '#report-harness', '#report-source', '#time', '#responses', '#outcome', '#assessment']);
 
 function EvidenceGroup({ id, name, icon: Icon, open, children }: {
   id?: string; name: string; icon: LucideIcon; open?: boolean; children: ReactNode;
@@ -44,6 +50,9 @@ export function Report() {
   const location = useLocation();
   const navigate = useNavigate();
   const info = useInfo();
+  const tray = useTray();
+  const original = pairForReport(ref);
+  const editable = original && !tray.left && !tray.right ? original : undefined;
   const viewsRef = useRef<HTMLElement>(null);
   const replayRef = useRef<ReplayHandle>(null);
   const pendingReplay = useRef<{ report: string; open: (replay: ReplayHandle) => void } | null>(null);
@@ -57,6 +66,8 @@ export function Report() {
   const citation = searchParams.get('event');
   const workspaceParams = new URLSearchParams(searchParams);
   workspaceParams.delete('event');
+  workspaceParams.delete('pin');
+  workspaceParams.delete('record');
   const workspaceSearch = workspaceParams.toString();
   const workspaceTo = (hash: string) => ({ hash, search: workspaceSearch });
 
@@ -96,6 +107,11 @@ export function Report() {
     for (let details = anchor?.closest('details'); details; details = details.parentElement?.closest('details')) {
       details.open = true;
     }
+    if (anchor) {
+      // Keep Tab beside the evidence that was just revealed.
+      if (anchor.tabIndex < 0) anchor.tabIndex = -1;
+      anchor.focus({ preventScroll: true });
+    }
     anchor?.scrollIntoView({ block: 'start' });
   }, [citation, data, location.hash, location.key, ref, replayVisible]);
 
@@ -125,8 +141,15 @@ export function Report() {
       {data ? <>
         <PageTitle breadcrumb={[{ label: 'Comparisons', to: '/comparisons' }, { label: data.breadcrumb, to: data.progressHref ?? (data.retained ? '/sessions' : data.saved ? '/reports/open' : '/compare/sessions') }, { label: 'Report' }]}
           title={data.title} actions={<>
+            <Link className="btn btn-link" to="/compare/sessions" onClick={() => { if (editable) setTrayPair(...editable); }}>Change pair</Link>
+            {editable && <Button size="icon" aria-label="Swap sides in picker" title="Review a new comparison with sides swapped"
+              onClick={() => { setTrayPair(editable[1],editable[0]); navigate('/compare/sessions'); }}><ArrowLeftRight/></Button>}
+            <SaveComparison key={ref} href={base} />
             <Link className="btn btn-secondary" to={`${base}/export`}><Download data-icon="inline-start" />Export report</Link>
-            <Link className="btn btn-primary" to={`${base}/reviews?new=1`}><ClipboardCheck data-icon="inline-start" />Review</Link>
+            <Link className={info?.mode === 'engine' ? 'btn btn-link' : 'btn btn-primary'} to={`${base}/reviews?new=1`}>Review</Link>
+            {info?.mode === 'engine' ? <Link className="btn btn-primary" to={`${base}/reviews?new=1&implementation=1`}>
+              <ClipboardCheck data-icon="inline-start" />Review implementations
+            </Link> : null}
           </>} />
         {data.attempt ? data.attempt.cells.every(cell => cell.state === 'completed') ? null : data.attempt.notStarted ? <InfoNotice title={data.attempt.title}>{data.attempt.text}</InfoNotice>
           : <div className="flex flex-col gap-1"><p className="text-body font-semibold">{data.attempt.title}</p><p className="hint">{data.attempt.text}</p></div>
@@ -142,10 +165,16 @@ export function Report() {
           {data.saved.notInReport.length ? <p>Not in this report: {data.saved.notInReport.join(', ')}.</p> : null}
         </InfoNotice> : null}
 
+        <section aria-labelledby="report-result-heading" className="flex flex-col gap-2">
+        <h2 id="report-result-heading" className="text-heading">Task result</h2>
         <div className="report-sides comparison-identities" role="group" aria-label="Compared profiles">
-          {[data.a, data.b].map((side, index) => <section aria-label={`${side.profile} task outcome`} key={side.side} className="comparison-identity">
+          {[data.a, data.b].map((side, index) => {
+            const attempt = data.attempt?.cells.find(cell => cell.side === side.side);
+            return <section aria-label={`${side.profile} task outcome`} key={side.side} className="comparison-identity">
             <div className="comparison-identity-heading">
-            <div><ProfileChip side={side.side} name={`${index ? 'Right' : 'Left'} · ${side.profile}`} meta={side.client.replace(/^Run here · /, '')} /></div>
+            <div className="flex items-center gap-2 min-w-0">
+            <span className={index ? 'report-b' : 'report-a'}>{side.side.toUpperCase()}</span>
+            <ProfileChip side={side.side} name={`${index ? 'Right' : 'Left'} · ${side.profile}`} meta={side.client.replace(/^Run here · /, '')} /></div>
             <InspectSessionButton selection={{ report: ref, side: side.side }} label="Inspect" ariaLabel="Inspect session" busyLabel="Reading…" />
             <details className="comparison-side-details">
             <summary className="btn btn-link" aria-label={`Recorded session details for ${side.profile}`}>Details</summary>
@@ -172,36 +201,59 @@ export function Report() {
             </> : null}
             </div></details>
             </div>
-            {data.attempt?.cells[index] ? <><p className="text-ui font-medium">{data.attempt.cells[index].text}</p>
-              {data.attempt.cells[index].detail ? <p className="hint">{data.attempt.cells[index].detail}</p> : null}</> : null}
-          </section>)}
+            <div className="report-identity-tags">
+              <span>{side.time}</span>
+              {data.replayRootContext?.[side.side].model ? <span>{data.replayRootContext[side.side].model}</span> : null}
+              {data.sessionHarness?.[side.side].outcomeStatus ? <span>{data.sessionHarness[side.side].outcomeStatus?.replaceAll('-', ' ')}</span> : null}
+            </div>
+            <p className="text-ui font-medium">{attempt?.text ?? 'Task completion not recorded'}</p>
+            {attempt?.detail ? <p className="hint">{attempt.detail}</p> : null}
+            <VerificationSummary data={data} side={side.side} />
+          </section>;
+          })}
         </div>
         <p className="text-body"><strong className="font-semibold">{associationLead(data.association.basis)}</strong> {data.association.text}</p>
         <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1 text-ui" role="group" aria-label="Verification and coverage">
           <span className="hint">{data.summaryLine}</span>
           <Link to={workspaceTo('#assessment')} preventScrollReset>View verification</Link>
+          <Link to={workspaceTo('#outcome')} preventScrollReset>View code changes</Link>
           <Link to={workspaceTo('#report-source')} preventScrollReset>View coverage and limits</Link>
         </div>
+        </section>
 
-        <nav ref={viewsRef} aria-label="Report views" className="session-facets scroll-mt-4">
+        <nav ref={viewsRef} aria-label="Report views" className="session-facets report-jumps">
           <Link className="gap-2" to={workspaceTo(EVIDENCE)} preventScrollReset aria-current={!replayVisible ? 'page' : undefined}>
             <Layers3 className="size-4" aria-hidden="true" />Grouped evidence
           </Link>
+          <Link to={workspaceTo('#responses')} preventScrollReset aria-current={location.hash === '#responses' ? 'location' : undefined}>Responses</Link>
           <Link className="gap-2" to={workspaceTo(REPLAY)} preventScrollReset aria-current={replayVisible ? 'page' : undefined}>
             <Activity className="size-4" aria-hidden="true" />Session replay
           </Link>
+          {[
+            ['Harness', '#report-tools'],
+            ['Context', '#report-context'], ['Usage', '#time'], ['Outcome', '#assessment'], ['Source', '#report-source'],
+          ].map(([label, hash]) => <Link key={label} to={workspaceTo(hash!)} preventScrollReset aria-current={location.hash === hash ? 'location' : undefined}>{label}</Link>)}
+          <div className="sticky-pair text-meta">
+            <SideText side="a">A · {data.a.profile}</SideText><SideText side="b">B · {data.b.profile}</SideText>
+          </div>
         </nav>
         <div id="report-overview" hidden={replayVisible}>
           <div className="flex flex-col gap-2">
+            <section aria-labelledby="report-measurements-heading" className="flex flex-col gap-2">
+              <h2 id="report-measurements-heading" className="text-heading">Recorded time and usage</h2>
+              <MeasurementSummary data={data} />
+              <Link to={workspaceTo('#time')} className="text-ui self-start" preventScrollReset>Compare time and tokens</Link>
+            </section>
+            <section aria-labelledby="report-behavior-heading" className="flex flex-col gap-2">
+              <h2 id="report-behavior-heading" className="text-heading">Observed differences</h2>
+              <BehaviorSummary data={data} toEvidence={workspaceTo} />
+            </section>
+            {info?.mode === 'engine' && ref === data.ref
+              ? <ComparisonDecision key={ref} refId={ref} profiles={[data.a.profile, data.b.profile]} /> : null}
+            <div className="orbit-summary">
+            <SessionBridge key={ref} data={data} search={workspaceSearch} />
             <EvidenceGroup id="run-facts" name="Run facts" icon={GitCompareArrows} open>
-              {data.overview?.length ? <section className="comparison-run-facts flex flex-col p-0" aria-label="Run facts">
-                <PairRows label="Run facts" names={[data.a.profile, data.b.profile]} rows={data.overview} />
-                {data.overview.some(row => row.name === 'Task and capture time') ? <p className="hint">Task and capture time includes startup and shutdown.</p> : null}
-              </section> : null}
-              <div className="flex flex-wrap gap-x-4 gap-y-1 text-ui">
-                <Link to={workspaceTo(REPLAY)} preventScrollReset>Open session replay</Link>
-                <Link to={workspaceTo('#time')} preventScrollReset>Compare time and tokens</Link>
-              </div>
+              <RunFacts data={data} />
               <Disclosure label="Show analytical finding counts" expandedLabel="Hide analytical finding counts">
                 <div className="comparison-counts" role="group" aria-label="Recorded finding counts">
                   <div className="comparison-count comparison-count-primary"><strong>{data.counts.different}</strong><span>Different</span></div>
@@ -210,6 +262,24 @@ export function Report() {
                   <div className="comparison-count"><strong>{data.verification.none ? 0 : data.verification.rows?.length || 'Unknown'}</strong><span>Checks selected</span></div>
                 </div>
               </Disclosure>
+            </EvidenceGroup>
+
+            </div>
+            <div className="report-sides">
+              {(['a', 'b'] as const).map(side => <article key={side} className="panel min-w-0 flex flex-col gap-2 p-4">
+                <h3 className="text-body font-semibold"><SideText side={side}>{side.toUpperCase()}</SideText> · Last reply</h3>
+                <p className="text-ui wrap-anywhere whitespace-pre-wrap">{excerpt(data.replay?.[side], 'assistant')}</p>
+              </article>)}
+            </div>
+            <Link to={workspaceTo('#responses')} className="text-ui self-center" preventScrollReset>Read both responses</Link>
+            <EvidenceGroup id="report-prompts" name="Opening messages" icon={Layers3}>
+              <p className="hint">First retained user messages. Earlier instructions and effective context may be missing.</p>
+              <div className="report-sides">
+                {(['a', 'b'] as const).map(side => <article key={side} className="min-w-0">
+                  <SideText side={side}>{side.toUpperCase()} · {data[side].profile}</SideText>
+                  <p className="text-body max-h-80 overflow-auto wrap-anywhere whitespace-pre-wrap">{excerpt(data.replay?.[side], 'user')}</p>
+                </article>)}
+              </div>
             </EvidenceGroup>
 
             <EvidenceGroup id="time" name="Time and tokens" icon={Layers3}>
@@ -240,7 +310,7 @@ export function Report() {
               </section>
 
               <section className="flex flex-col gap-3" aria-labelledby="outcome">
-                <h3 id="outcome" className="text-heading">Outcome and code</h3>
+                <h3 id="outcome" tabIndex={-1} className="text-heading">Outcome and code</h3>
                 {data.outcome.cells ? <><PairRows label="Outcome" names={[data.a.profile, data.b.profile]} rows={[{ name: 'File-change result', a: data.outcome.cells[0], b: data.outcome.cells[1] }]} />
                   <p className="hint">No automatic winner is selected. Review judgments, when attached, are linked above.</p></> : <p className="text-body">{data.outcome.summary}</p>}
                 {data.outcome.scopeNote ? <p className="hint">{data.outcome.scopeNote}</p> : null}
@@ -301,6 +371,21 @@ export function Report() {
                 </Disclosure> : null}
                 {data.conditions.setupHref ? <Link to={data.conditions.setupHref}>Today’s setup (a separate snapshot)</Link> : null}
               </section>
+              <section id="report-context" className="flex flex-col gap-2">
+                <h3 className="text-heading">Context</h3>
+                <p className="hint">Compaction replaces earlier messages with a shorter summary. A replay may omit these events or parts of the original instructions.</p>
+                <div className="report-sides">
+                  {(['a', 'b'] as const).map(side => <div key={side} className="min-w-0 flex flex-col gap-2">
+                    <SideText side={side}>{side.toUpperCase()} · {data[side].profile}</SideText>
+                    {data.sessionHarness?.[side] ? <ContextPressure data={data.sessionHarness[side]} /> : null}
+                    {data.sessionHarness?.[side].compactions.length ? data.sessionHarness[side].compactions.map((entry, i) =>
+                      <Button key={i} onClick={() => openReplay(replay => replay.openSourceEvent(side, entry.sessionId, entry.eventId))}>Inspect summary {i + 1}</Button>)
+                      : <p className="text-ui">No summaries available</p>}
+                  </div>)}
+                </div>
+                <Link to={workspaceTo('#report-prompts')} preventScrollReset>Compare opening messages</Link>
+              </section>
+              <RecordedTools data={data} onOpen={(side, event) => openReplay(replay => replay.openSourceEvent(side, event.sessionId, event.id))} />
               <div id="report-harness">
                 {data.sessionControls || data.sessionHarness ? <SessionControlsComparison controls={data.sessionControls} harness={data.sessionHarness}
                   profiles={{ a: data.a.profile, b: data.b.profile }}
@@ -329,6 +414,137 @@ export function Report() {
       </div>
     </Page>
   );
+}
+
+function VerificationSummary({ data, side }: { data: View; side: Side }) {
+  if (data.verification.none) return <p className="hint">No checks selected. Task success is unverified.</p>;
+  const rows = data.verification.rows ?? [];
+  if (!rows.length) {
+    const checks = data.verification.cells.find(cell => cell.side === side)?.checks ?? [];
+    return <p className="hint">{checks.length ? checks.map(check => check.text).join(' · ') : 'Check results unavailable.'}</p>;
+  }
+  const results = new Map<string, number>();
+  for (const row of rows) {
+    const status = row[side]?.status.replaceAll('-', ' ') ?? 'unavailable';
+    results.set(status, (results.get(status) ?? 0) + 1);
+  }
+  return <p className="text-ui">
+    <span className="font-medium">Checks</span>{' · '}
+    {[...results].map(([status, count]) => `${count} ${status}`).join(' · ')}
+  </p>;
+}
+
+function MeasurementSummary({ data }: { data: View }) {
+  const recorded = data.timeTokens.rows.find(row => row.name === 'Recorded time span');
+  const timing = data.timeTokens.rows.find(row => row.name === 'Runner task phase');
+  const knownTime = (value: string | undefined) => Boolean(value && !['—', 'Not recorded', 'Unavailable'].includes(value));
+  const hasRunnerTime = timing && [timing.a, timing.b].every(knownTime);
+  const time = hasRunnerTime ? timing : recorded;
+  const workflow = data.workflowMeasurements;
+  const tokenText = (side: Side) => {
+    const measurement = workflow?.[side];
+    if (measurement?.usageStatus === 'validated' && measurement.counters.total !== null) {
+      return measurement.counters.total.toLocaleString('en-GB');
+    }
+    if (measurement?.usageStatus === 'partial') return 'Partial';
+    if (measurement?.usageStatus === 'unvalidated') return 'Unvalidated';
+    return 'Unavailable';
+  };
+  const available = (value: string | undefined) => !value || value === '—' ? 'Unavailable' : value;
+  return <PairRows label="Recorded time and usage" names={[data.a.profile, data.b.profile]} rows={[
+    { name: time?.name ?? 'Recorded time span', a: available(time?.a), b: available(time?.b),
+      scope: time?.scope, caveat: time?.caveat },
+    { name: 'Whole-workflow tokens', a: tokenText('a'), b: tokenText('b'),
+      caveat: 'A token comparison needs compatible accounting and complete coverage on both sides.' },
+  ]} />;
+}
+
+const eventFindings = new Set(['Tool labels', 'Compactions seen', 'Errors seen', 'Delegations seen']);
+
+function BehaviorSummary({ data, toEvidence }: {
+  data: View; toEvidence: (hash: string) => { hash: string; search: string };
+}) {
+  const findings = data.behaviorFindings ?? [];
+  const events = comparisonFacts(data).filter(fact => eventFindings.has(fact.name) && fact.status === 'different')
+    .slice(0, Math.max(0, 4 - findings.length));
+  if (!findings.length && !events.length)
+    return <p className="hint">No behavioral difference could be established from the available evidence.</p>;
+  return <ul className="flex flex-col gap-2">
+    {findings.map(finding => <li className="border-t py-2" key={finding.id}>
+      <h3 className="text-body font-semibold">{finding.title}</h3>
+      <div className="report-sides text-ui">
+        {finding.cells.map(cell => <p className="min-w-0 wrap-anywhere" key={cell.side}>
+          <SideText side={cell.side} className="font-medium">{cell.side.toUpperCase()} · {cell.profile}</SideText>{' · '}{cell.text}
+        </p>)}
+      </div>
+      <Disclosure label={`Inspect evidence for ${finding.title}`} expandedLabel={`Hide evidence for ${finding.title}`}>
+        <p className="hint">{finding.note}</p>
+        <div className="report-sides">
+          {finding.cells.map(cell => <div key={cell.side} className="min-w-0 flex flex-col gap-1">
+            <SideText side={cell.side} className="font-medium">{cell.side.toUpperCase()} · {cell.profile}</SideText>
+            {cell.steps.length ? <ul className="list-disc pl-5 text-ui">
+              {cell.steps.map(step => <li key={step.id} className="wrap-anywhere">{step.text}
+                {step.sourceLine !== null ? <span className="hint"> · Source line {step.sourceLine}</span> : null}
+              </li>)}
+            </ul> : <p className="hint">No cited step was retained for this side.</p>}
+          </div>)}
+        </div>
+      </Disclosure>
+    </li>)}
+    {events.map(fact => <li className="border-t py-2" key={fact.name}>
+      <h3 className="text-body font-semibold">{fact.name}</h3>
+      <div className="report-sides text-ui">
+        <p className="min-w-0 wrap-anywhere"><SideText side="a" className="font-medium">A · {data.a.profile}</SideText> · {fact.a}</p>
+        <p className="min-w-0 wrap-anywhere"><SideText side="b" className="font-medium">B · {data.b.profile}</SideText> · {fact.b}</p>
+      </div>
+      <p className="hint">{fact.note}</p>
+      <Link to={toEvidence(fact.target)} className="text-ui" preventScrollReset>Inspect evidence for {fact.name.toLowerCase()}</Link>
+    </li>)}
+  </ul>;
+}
+
+function RunFacts({ data }: { data: View }) {
+  const rows = useMemo(() => {
+    function paired(name: string, value: (side: Side) => string) {
+      return { name, a: value('a'), b: value('b') };
+    }
+    const verification = paired('Verification', side => {
+      if (data.verification.none) return 'None selected';
+      const checks = data.verification.cells.find(cell => cell.side === side)?.checks ?? [];
+      if (checks.some(check => check.status === 'error')) return 'Failure recorded';
+      if (checks.length && checks.every(check => check.status === 'success')) return 'Checks passed';
+      return 'Incomplete';
+    });
+    if (data.overview?.length) return [verification, ...data.overview];
+    // Older reports have no measurement overview. Keep counts explicitly
+    // scoped to recorded events instead of inferring task totals.
+    const events = (side: Side) => data.replay?.[side]?.sessions.flatMap(session => session.events);
+    const count = (name: string, kind?: string) => paired(name, side => {
+      const entries = events(side);
+      if (!entries?.length) return 'Unknown';
+      return (kind ? entries.filter(event => event.kind === kind) : entries).length.toLocaleString();
+    });
+    return [verification, paired('Client', side => data[side].client),
+      count('Replay events'), count('Tool calls seen', 'tool-call'), count('File events seen', 'file-change')];
+  }, [data]);
+  return <section className="comparison-run-facts flex flex-col p-0" aria-label="Run facts">
+    <PairRows label="Run facts" names={[data.a.profile, data.b.profile]} rows={rows.map(row => ({ ...row, caveat: undefined }))} />
+    {data.overview?.some(row => row.caveat) && <details className="hint pt-2">
+      <summary>What the numbers cover</summary>
+      {data.overview.map(row => row.caveat && <p key={row.name} className="mt-2"><strong>{row.name}</strong> · {row.caveat}</p>)}
+    </details>}
+    {!data.overview?.length ? <p className="hint">Only retained events are counted. Missing history can hide other activity.</p>
+      : data.overview.some(row => row.name === 'Task and capture time') ? <p className="hint">Task and capture time includes startup and shutdown.</p> : null}
+  </section>;
+}
+
+function excerpt(replay: SessionReplay | null | undefined, role: 'user' | 'assistant') {
+  const roots = replay?.sessions.filter(session => session.parentId === null);
+  const events = roots?.length === 1 ? roots[0]!.events : [];
+  const matches = events.filter(event => isSessionMessage(event,role));
+  const event = role === 'user' ? matches[0] : matches.at(-1);
+  if (!event?.body?.trim() || event.bodyStatus !== 'included') return 'No complete message available.';
+  return role === 'assistant' && event.body.length > 230 ? event.body.slice(0, 230) + '…' : event.body;
 }
 
 export function ClosingResponse({ replay, side, profile, onOpen, single = false }: { replay: SessionReplay; side: Side; profile: string; single?: boolean;
@@ -380,12 +596,4 @@ function PairRows({ label, names, rows, classify = false }: { label: string; nam
 
 function associationLead(basis: View['association']['basis']) {
   return basis === 'recorded' || basis === 'recorded-later-differ' ? 'Same task:' : basis === 'user-declared' ? 'Your statement:' : 'Same task not shown:';
-}
-
-export function CopyButton({ text, label }: { text: string; label: string }) {
-  const [done, setDone] = useState<'copied' | 'failed' | null>(null);
-  return <span className="inline-flex items-center gap-2">
-    <Button onClick={() => navigator.clipboard.writeText(text).then(() => setDone('copied'), () => setDone('failed'))}>{label}</Button>
-    <span role="status" className="hint">{done === 'copied' ? 'Copied' : done === 'failed' ? `Copy failed; the command is: ${text}` : ''}</span>
-  </span>;
 }

@@ -158,6 +158,14 @@ function validateReviewer(value) {
   return { type: value.type, name: value.name, ...(value.model ? { model: value.model } : {}) };
 }
 
+export function validateReviewReferences(values, available, substantive) {
+  if (!Array.isArray(values)) throw new Error('Review requires an array of evidence references');
+  const evidenceRefs = [...new Set(values)];
+  if (evidenceRefs.some(ref => typeof ref !== 'string' || !available.has(ref))) throw new Error('Review contains an unknown evidence reference');
+  if (substantive && !evidenceRefs.length) throw new Error('A substantive review needs at least one evidence reference');
+  return evidenceRefs;
+}
+
 function validateReviewEntry(raw, packet, ev, prior, subject) {
   onlyKeys(raw, ['id', 'reviewer', 'reviewedAt', 'method', 'scope', 'conclusion', 'preferredRunId', 'summary', 'evidenceRefs', 'supersedes', 'assessments'], 'review entry');
   if (!text(raw.id, 120) || !object(raw.reviewer) || !text(raw.reviewedAt, 80)
@@ -170,14 +178,12 @@ function validateReviewEntry(raw, packet, ev, prior, subject) {
   if (raw.preferredRunId !== undefined && !ev.runIds.has(raw.preferredRunId)) throw new Error('Preferred run must be included in the frozen subject');
   if (raw.scope.startsWith('run:') && raw.preferredRunId && raw.scope !== `run:${raw.preferredRunId}`)
     throw new Error('Preferred run must match the review run scope');
-  const evidenceRefs = [...new Set(raw.evidenceRefs)];
-  if (evidenceRefs.some(ref => typeof ref !== 'string' || !ev.refs.has(ref))) throw new Error('Review contains an unknown evidence reference');
+  const evidenceRefs = validateReviewReferences(raw.evidenceRefs, ev.refs, raw.conclusion !== 'inconclusive');
   if (raw.scope.startsWith('run:')) {
     const selectedRun = raw.scope.slice('run:'.length);
     if (evidenceRefs.some(ref => [...(ev.refOwners.get(ref) ?? [])].some(owner => owner !== selectedRun)))
       throw new Error('Run-scoped review cannot cite another run\'s evidence');
   }
-  if (raw.conclusion !== 'inconclusive' && evidenceRefs.length === 0) throw new Error('A substantive review needs at least one evidence reference');
   let supersedes;
   if (raw.supersedes !== undefined) {
     const target = prior.entries.find(row => row.id === raw.supersedes);

@@ -1,15 +1,11 @@
 import { Link, Navigate, type RouteObject } from 'react-router';
 import { Page, PageTitle } from './components/layout';
-import { Session } from './pages/Session';
-import { BrowseSessions } from './pages/BrowseSessions';
 import { NativeSessions } from './pages/NativeSessions';
-import { ChooseSessions } from './pages/ChooseSessions';
 import { CopyPreview } from './pages/CopyPreview';
 import { Export } from './pages/Export';
 import { Landing } from './pages/Landing';
 import { OpenSaved } from './pages/OpenSaved';
 import { Profiles } from './pages/Profiles';
-import { Report } from './pages/Report';
 import { Reviews } from './pages/Reviews';
 import { RunNew, RunProgress, RunReview } from './pages/Runs';
 import { Activity } from './pages/Activity';
@@ -39,12 +35,12 @@ export const routes: RouteObject[] = [
   { path: '/compare/setups', element: <SetupComparison /> },
   { path: '/compare/setups/skills/:skill', element: <SkillDetail /> },
   { path: '/compare/sessions/native', element: <NativeSessions /> },
-  { path: '/compare/sessions', element: <ChooseSessions /> },
+  { path: '/compare/sessions', lazy: async () => ({ Component: (await import('./pages/ChooseSessions')).ChooseSessions }) },
   { path: '/sessions/native', element: <NativeSessions inspect /> },
-  { path: '/sessions/:ref', element: <Session /> },
-  { path: '/sessions', element: <BrowseSessions /> },
+  { path: '/sessions/:ref', lazy: async () => ({ Component: (await import('./pages/Session')).Session }) },
+  { path: '/sessions', lazy: async () => ({ Component: (await import('./pages/BrowseSessions')).BrowseSessions }) },
   { path: '/reports/open', element: <OpenSaved /> },
-  { path: '/reports/:ref', element: <Report /> },
+  { path: '/reports/:ref', lazy: async () => ({ Component: (await import('./pages/Report')).Report }) },
   { path: '/reports/:ref/export', element: <Export /> },
   { path: '/reports/:ref/reviews', element: <Reviews /> },
   { path: '/runs/new', element: <RunNew /> },

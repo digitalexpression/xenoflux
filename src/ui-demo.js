@@ -3,6 +3,7 @@
 // simulated in memory and every view says so.
 import { randomUUID } from 'node:crypto';
 import { UiError } from './ui-server.js';
+import { commandTimeoutMs, requestTask } from './ui-runs.js';
 import { ASSOCIATION, comparisonLabel, countLabels, exactStateText, groupMeta, presentComparison, presentSetupInventory } from './audit-presentation.js';
 import { presentSession, presentSessionHarness } from './audit-session-presentation.js';
 import { compareAuditRuns } from './audit-report.js';
@@ -107,15 +108,104 @@ function setupItems(a, b) {
 
 const PROFILE_NAMES = ['Default', A, B, 'docs-only'];
 
+const sessionSources = [...PROFILE_NAMES.map(profile => ({ vendor: 'codex', profile })),
+  { vendor: 'claude-code', profile: 'Default' }, { vendor: 'copilot', profile: 'Default' }];
+const demoTasks = {
+  A: ['date-utils', 'Fix the flaky date-parsing test', 'I fixed the parser and covered timezone changes.'],
+  C: ['report-site', 'Add CSV export to the report', 'CSV export now keeps the current filters.'],
+  D: ['report-site', 'Investigate slow startup', 'The chart bundle loads before it is needed.'],
+  E: ['atlas', 'Make search results keyboard accessible', 'Arrow keys move through the results and Escape closes the list.'],
+  F: ['atlas', 'Find broken links in the guide', 'I found two outdated links in the setup guide.'],
+  G: ['date-utils', 'Support ISO week numbers', 'The new examples cover the first week of January.'],
+};
+
 function sessionRows() {
+  const session = (n, vendor, profile, client, input, daysAgo, clock, turnCount, model, inputTokens, outputTokens, durationMs, partial = false) => {
+    const group = input === 'A+' ? 'A' : input;
+    const [project, task, reply] = demoTasks[group];
+    const date = new Date();
+    date.setDate(date.getDate() - daysAgo);
+    const [hr, min] = clock.split(':').map(Number);
+    date.setHours(hr, min, 0, 0);
+    const recordedAt = daysAgo < 2 ? (daysAgo ? 'yesterday ' : 'today ') + clock : date.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+    const checkCount = [1, 4, 7, 10].includes(n) ? 1 : undefined;
+    const eventKinds = ['message', 'tool-call', 'tool-result', ...(partial ? ['error', 'compaction'] : []),
+      ...Array.from({ length: turnCount }, () => ['tool-call', 'tool-result']).flat(),
+      ...(group === 'D' || group === 'F' ? [] : ['file-change']), ...(checkCount ? ['command'] : []), 'message'];
+    const clientText = vendor === 'codex' ? 'Codex ' + (client === 'cli' ? 'CLI' : 'Desktop') : SETUP_CLIENTS[vendor];
+    return { key: 's' + n, vendor, title: n === 3 ? 'Fix flaky date parsing test' : task, profile, client, clientText, project,
+      timestamp: date.getTime(), recordedAt, turns: turnCount + (turnCount === 1 ? ' turn' : ' turns'), turnCount, model,
+      history: partial ? 'partial' : 'complete', historyText: partial ? 'Partly recorded' : 'History complete', input,
+      promptGroup: 'demo-' + group, prompt: task + '.', reply, durationMs, durationBasis: 'Span of recorded events',
+      inputTokens, outputTokens, tokens: inputTokens + outputTokens, tokenBasis: vendor === 'codex' ? 'Recorded response usage' : 'Simulated snapshot',
+      toolCount: turnCount + 1, changeCount: eventKinds.includes('file-change') ? 1 : undefined, checkCount,
+      errorCount: partial ? 1 : undefined, compactionCount: partial ? 1 : undefined, eventKinds, eventCount: eventKinds.length,
+      outcome: checkCount ? 'Check passed' : 'Unverified' };
+  };
   return [
-    { key: 's1', title: 'Fix the flaky date-parsing test', profile: B, client: 'cli', clientText: 'Codex CLI', project: 'date-utils', recordedAt: 'today 10:41', turns: '5 turns', history: 'complete', historyText: 'History complete', input: 'A' },
-    { key: 's2', title: 'Fix the flaky date-parsing test', profile: A, client: 'cli', clientText: 'Codex CLI', project: 'date-utils', recordedAt: 'today 10:14', turns: '4 turns', history: 'complete', historyText: 'History complete', input: 'A' },
-    { key: 's3', title: 'Fix flaky date parsing test', profile: B, client: 'desktop', clientText: 'Codex Desktop', project: 'date-utils', recordedAt: 'yesterday 16:02', turns: '7 turns', history: 'partial', historyText: 'Partly recorded', input: 'A+' },
-    { key: 's4', title: 'Add CSV export to the report', profile: A, client: 'desktop', clientText: 'Codex Desktop', project: 'report-site', recordedAt: '21 Oct', turns: '3 turns', history: 'complete', historyText: 'History complete', input: 'C' },
-    { key: 's5', title: 'Investigate slow startup', profile: 'Default', client: 'cli', clientText: 'Codex CLI', project: 'report-site', recordedAt: '20 Oct', turns: '12 turns', history: 'partial', historyText: 'Partly recorded', input: 'D' },
-    { key: 's6', title: 'Fix the flaky date-parsing test', profile: A, client: 'cli', clientText: 'Run here · Codex CLI', project: 'date-utils', recordedAt: '19 Oct', turns: '1 turn', history: 'complete', historyText: 'History complete', input: 'A', startedHere: { reportHref: '/reports/demo-run' } },
+    session(1, 'codex', B, 'cli', 'A', 0, '10:41', 5, 'gpt-6', 12340, 2110, 198000),
+    session(2, 'codex', A, 'cli', 'A', 0, '10:14', 4, 'gpt-6', 8820, 1341, 165000),
+    session(3, 'codex', B, 'desktop', 'A+', 1, '16:02', 7, 'gpt-6', 15700, 3280, 280000, true),
+    session(4, 'codex', A, 'desktop', 'C', 2, '12:30', 3, 'gpt-5.5', 5940, 807, 123000),
+    session(5, 'codex', 'Default', 'cli', 'D', 3, '09:01', 12, 'gpt-6', 31180, 7260, 921000, true),
+    { ...session(6, 'codex', A, 'cli', 'A', 4, '08:05', 1, 'gpt-5.5', 3410, 610, 34000),
+      clientText: 'Run here · Codex CLI', startedHere: { reportHref: '/reports/demo-run' } },
+    session(7, 'claude-code', 'Default', 'cli', 'E', 0, '09:34', 6, 'Sonnet', 21320, 2940, 319000),
+    session(8, 'claude-code', 'Default', 'cli', 'C', 1, '13:10', 3, 'Opus', 9750, 921, 157000),
+    session(9, 'claude-code', 'Default', 'cli', 'G', 3, '18:22', 4, 'Sonnet', 9450, 1600, 198000, true),
+    session(10, 'copilot', 'Default', 'cli', 'A', 0, '08:37', 3, 'gpt-5.5', 5575, 720, 78000),
+    session(11, 'copilot', 'Default', 'cli', 'F', 1, '12:48', 2, 'Sonnet', 3600, 495, 54000),
+    session(12, 'copilot', 'Default', 'cli', 'E', 2, '10:42', 5, 'gpt-5.5', 12830, 1780, 175000),
   ];
+}
+
+function demoSessionRun(row) {
+  const sessionId = '00000000-0000-4000-8000-' + row.key.slice(1).padStart(12, '0');
+  const at = progress => new Date(row.timestamp - row.durationMs * (1 - progress)).toISOString();
+  const turns = Array.from({ length: row.turnCount }, (_, index) => ({ agentId: sessionId, turnId: 'turn-' + (index + 1),
+    model: row.model, reasoningEffort: row.profile === B ? 'high' : 'medium', recordedAt: at(index / row.turnCount) }));
+  const observations = turns.map((turn, i) => ({ ...turn, disposition: 'accepted', modelContextWindow: 8192,
+    last: { inputTokens: Math.round(row.inputTokens / row.turnCount * (0.65 + 0.7 * i / Math.max(1, row.turnCount - 1))) } }));
+  const events = row.eventKinds.map((kind, i) => {
+    const progress = i / (row.eventCount - 1);
+    const turn = turns[Math.min(turns.length - 1, Math.floor(turns.length * progress))];
+    const message = kind === 'message', call = kind === 'tool-call';
+    const label = message ? i ? 'Assistant message' : 'User message' : call ? (i === 1 ? 'Read file' : 'Search project')
+      : { 'tool-result': 'Tool result', error: 'Session error', compaction: 'Context compacted',
+        'file-change': 'File change', command: 'Ran project checks' }[kind];
+    return { id: 'demo-event-' + i, sessionId, turnId: turn.turnId, kind, label, sourceLine: i + 1, timestamp: at(progress),
+      ...(message ? { role: i ? 'assistant' : 'user', body: i ? row.reply : row.prompt, bodyStatus: 'included' }
+        : { body: null, bodyStatus: 'unavailable', bodyReason: 'not-recorded' }) };
+  });
+  return { kind: 'audit-run', schemaVersion: 1, profile: { profileName: row.profile, profileId: row.profile },
+    clientIdentity: { client: row.vendor, surface: row.client }, source: { kind: 'demo-history-import', nativeSessionId: sessionId },
+    agents: [{ id: sessionId, role: 'root', parentId: null }], turns, coverage: { timeline: row.history, tools: row.history, usage: 'partial' },
+    usage: { observations, byAgent: [{ agentId: sessionId, scope: 'demo', total: {
+      inputTokens: row.inputTokens, outputTokens: row.outputTokens, totalTokens: row.tokens } }] },
+    outcome: row.checkCount ? { status: 'passed', checks: [{ name: 'Project checks', status: 'passed' }] } : { status: 'unverified' },
+    sessionReplay: { schemaVersion: 1, kind: 'session-replay', sessions: [{ id: sessionId, parentId: null,
+      status: row.history === 'complete' ? 'ready' : 'partial', events, source: { fingerprint: 'a'.repeat(64) },
+      limits: [{ message: 'Synthetic evidence only.' }] }] } };
+}
+
+function demoFacts(left, right) {
+  const fact = (name, value, caveat) => ({ name, a: value(left), b: value(right), caveat });
+  const span = row => Math.floor(row.durationMs / 60000) + 'm ' + Math.floor(row.durationMs / 1000 % 60) + 's';
+  return [
+    fact('Turns', row => String(row.turnCount), 'Recorded turns in the main session.'),
+    fact('Tool calls', row => String(row.toolCount), 'Recorded calls in each main session.'),
+    fact('Tracked files changed', row => String(row.changeCount ?? 0), 'Files with recorded edits.'),
+    fact('Recorded time span', span, 'First to last recorded event.'),
+    fact('Tokens, main session', row => row.tokens.toLocaleString('en-US'), 'Simulated main session counters.'),
+  ];
+}
+
+function demoContext(row, effort = row.profile === B ? 'high' : 'medium') {
+  return { model: row.model, effort, requestedModel: null, requestedEffort: null };
+}
+
+function demoModel(left, right) {
+  return { name: 'Main-session model', label: left.model === right.model ? 'same' : 'different', a: left.model, b: right.model };
 }
 
 function basis(left, right) {
@@ -190,12 +280,18 @@ function report(ref, selection) {
   ];
   const marked = conditionRows.filter(row => row.intent === 'intended').length;
   const assoc = ASSOCIATION[association];
+  const overview = demoFacts({ ...left, changeCount: 2 }, { ...right, changeCount: 3 });
   return {
     ref, title: selection.sameTask || left.title, breadcrumb: 'Choose sessions',
-    replay: { a: comparisonReplay('a'), b: comparisonReplay('b') },
+    overview, replay: { a: comparisonReplay('a'), b: comparisonReplay('b') },
+    replayRootContext: { a: demoContext(left, 'medium'), b: demoContext(right, 'high') },
+    // This older example records the agent’s own check only. No independent
+    // checks were requested for the comparison.
+    sessionHarness: { a: presentSessionHarness(demoSessionRun({ ...left, checkCount: undefined })),
+      b: presentSessionHarness(demoSessionRun({ ...right, checkCount: undefined })) },
     saved: ref === 'demo-saved' ? { recordedAt: '21 Oct', savedAt: '21 Oct', notInReport: ['Side-by-side code'] } : null,
-    a: { side: 'a', profile: a, client: left.clientText, time: left.recordedAt, session: `[SESSION ID ${left.key}]` },
-    b: { side: 'b', profile: b, client: right.clientText, time: right.recordedAt, session: `[SESSION ID ${right.key}]` },
+    a: { side: 'a', profile: a, client: left.clientText, nativeClient: left.vendor, time: left.recordedAt, session: `[SESSION ID ${left.key}]` },
+    b: { side: 'b', profile: b, client: right.clientText, nativeClient: right.vendor, time: right.recordedAt, session: `[SESSION ID ${right.key}]` },
     association: { basis: association, title: assoc.title,
       text: association === 'recorded' ? 'Both sessions recorded the same opening task text. Later follow-ups: none on either side.'
         : association === 'recorded-later-differ' ? partialKeys.length > 1
@@ -205,8 +301,8 @@ function report(ref, selection) {
             : 'The recorded opening task text differs or wasn’t recorded. Findings are still shown; whether they come from the same task is unknown.' },
     counts: countLabels([...findings, ...more]),
     summaryLine: 'Verification: no independent check was recorded · Reviews: 2 reviews attached · One pair, so whether this repeats is unmeasured.',
-    conditions: { rows: conditionRows, footer: '4 conditions the same · 1 not recorded',
-      all: [{ label: 'Model', value: `${a}: [MODEL] · ${b}: [MODEL]` }, { label: 'Sandbox', value: 'workspace-write on both' }, { label: 'Project', value: 'date-utils on both' },
+    conditions: { rows: conditionRows, allRows: [...conditionRows, demoModel(left, right)], footer: '4 conditions the same · 1 not recorded',
+      all: [{ label: 'Model', value: `${a}: ${left.model} · ${b}: ${right.model}` }, { label: 'Sandbox', value: 'workspace-write on both' }, { label: 'Project', value: 'date-utils on both' },
         { label: 'Network access', value: 'Off on both' }, { label: 'Environment and cache state', value: 'Not recorded' }],
       setupHref: `/compare/setups?a=${encodeURIComponent(a)}&b=${encodeURIComponent(b)}` },
     limits: [
@@ -221,8 +317,7 @@ function report(ref, selection) {
     evidence: { summary: `${a} has 5 recorded steps on these files and ${b} has 6. One of ${b}’s steps has no counterpart. Steps are grouped by file, not matched one to one.` },
     verification: { none: true, cells: verificationCells, reviews: { text: '2 reviews attached, and they disagree.', href: `/reports/${ref}/reviews` } },
     timeTokens: { rows: [
-      { name: 'Recorded time span', a: '[L TIME]', b: '[R TIME]', caveat: 'First to last recorded event; not active working time.' },
-      { name: 'Tokens, main session', a: '[L TOKENS]', b: '[R TOKENS]', caveat: 'As counted by Codex for the main session only.' },
+      ...overview.slice(3),
       { name: 'Total for the whole workflow', a: 'Not recorded', b: 'Not recorded', caveat: 'Subagent and tool tokens weren’t recorded.' },
     ], footer: 'Not cost, and less time or fewer tokens don’t mean better work.' },
     outcome: { summary: `${a} changed 2 files. ${b} changed 3, one of them outside the files you named.${partialKeys.length ? ` File-change summaries for ${partialKeys.map(side => side === 'a' ? a : b).join(' and ')} may be incomplete because history after turn 4 wasn’t recorded.` : ''} No reviewer has judged the outcomes, and Xenoflux doesn’t pick a better profile.`,
@@ -307,6 +402,15 @@ export function createDemoProvider({ version = 'demo' } = {}) {
     if (inspectedPairs.has(ref)) {
       const pair = inspectedPairs.get(ref);
       const view = presentComparison(pair.value, { title: pair.title });
+      if (pair.rows) {
+        const [left, right] = pair.rows;
+        view.overview = demoFacts(left, right);
+        view.replayRootContext = { a: demoContext(left), b: demoContext(right) };
+        view.conditions.allRows = [demoModel(left, right), ...(view.conditions.allRows ?? view.conditions.rows)
+          .filter(row => row.name !== 'Main-session model')];
+        if (view.association.basis !== 'user-declared' && left.prompt === right.prompt)
+          view.association = { basis: 'recorded', ...ASSOCIATION.recorded };
+      }
       return { ...view, ref, breadcrumb: 'Session inspections', retained: true, saved: null, cliCommand: '',
         sessionHarness: { a: presentSessionHarness(pair.value.left), b: presentSessionHarness(pair.value.right) },
         verification: { ...view.verification, reviews: { ...view.verification.reviews, href: null } } };
@@ -448,34 +552,50 @@ export function createDemoProvider({ version = 'demo' } = {}) {
         copy: { label: `Copy ${B}’s version into ${A}…`, aToB: `${B}’s version into ${A}: updates SKILL.md, makes check.sh runnable and removes legacy-lint.sh from ${A}.`, bToA: `${A}’s version into ${B}: reverts SKILL.md, makes check.sh not runnable and adds legacy-lint.sh.`,
           href: `/profiles/${encodeURIComponent(A)}/copy?from=${encodeURIComponent(B)}&item=review-helper` } };
     },
-    async sessions({ query = '', profile = '', client = '' }) {
+    async sessions({ query = '', profile = '', client = '', vendor } = {}) {
       const q = query.trim().toLowerCase();
-      const rows = sessionRows().filter(row => (!profile || row.profile === profile) && (!client || row.client === client)
-        && (!q || `${row.title} ${row.project}`.toLowerCase().includes(q)));
-      return { sessions: rows.map(({ input, ...row }) => row), profiles: PROFILE_NAMES,
-        partial: { text: 'docs-only’s history couldn’t be read (access denied). Sessions from the other profiles are listed.', help: 'macOS asks before an app reads some folders. Allow access for the terminal that runs xfx ui in System Settings › Privacy & Security › Files and Folders, then reload.' },
+      const rows = sessionRows().filter(row => (!vendor || row.vendor === vendor) && (!profile || row.profile === profile)
+        && (!client || row.client === client) && (!q || `${row.title} ${row.project}`.toLowerCase().includes(q)));
+      return { sessions: rows.map(({ input, ...row }) => row), profiles: PROFILE_NAMES, sources: sessionSources,
+        partial: vendor && vendor !== 'codex' ? null : { text: 'docs-only’s history couldn’t be read (access denied). Sessions from the other profiles are listed.', help: 'macOS asks before an app reads some folders. Allow access for the terminal that runs xfx ui in System Settings › Privacy & Security › Files and Folders, then reload.' },
         truncated: false };
+    },
+    async sessionPreview({ key }) {
+      const row = sessionRows().find(row => row.key === key);
+      if (!row) throw new UiError(404, 'Choose a synthetic session.', 'invalid-session-selection');
+      const { input, ...preview } = row;
+      return preview;
     },
     async codexSessions({ profile }) { return this.demoSessionList('codex', profile); },
     async claudeSessions({ profile }) { return this.demoSessionList('claude-code', profile); },
     async copilotSessions({ profile }) { return this.demoSessionList('copilot', profile); },
     async demoSessionList(client, profile) {
-      const token = randomUUID(); selections.set(token, { client, profile });
-      return { client, profileId: profile, rootMode: profile === 'Default' ? 'implicit' : 'explicit', executionLocation: 'local',
-        sessions: [{ token, title: 'Synthetic session for inspection', modifiedAt: '2026-11-13T10:00:00Z' }] };
+      const sessions = sessionRows().filter(row => row.vendor === client && row.profile === profile).map(row => {
+        const token = randomUUID();
+        selections.set(token, row);
+        return { token, title: row.title, modifiedAt: new Date(row.timestamp).toISOString(), cwd: row.project, surface: row.client };
+      });
+      return { client, profileId: profile, rootMode: profile === 'Default' ? 'implicit' : 'explicit', executionLocation: 'local', sessions };
+    },
+    async importListedComparison({ left, right }) {
+      const a = selections.get(left?.token), b = selections.get(right?.token);
+      if (!a || !b || a.vendor !== left.client || b.vendor !== right.client)
+        throw new UiError(400, 'Choose two synthetic sessions.', 'invalid-session-selection');
+      return this.compareSessions({ left: a.key, right: b.key });
     },
     async inspectSession(input = {}) {
       const selected = input.token ? selections.get(input.token) : null;
-      const row = sessionRows().find(row => row.key === input.key);
-      if (!selected && !row && !input.report) throw new UiError(400, 'Choose a synthetic session.', 'invalid-session-selection');
-      const ref = `demo-inspect-${randomUUID()}`, sessionId = '00000000-0000-4000-8000-000000000001';
-      const client = selected?.client ?? 'codex', profile = selected?.profile ?? row?.profile ?? A;
-      const run = { kind: 'audit-run', schemaVersion: 1, profile: { profileName: profile }, clientIdentity: { client },
-        source: { kind: 'demo-history-import', nativeSessionId: sessionId }, coverage: { timeline: 'partial' },
-        sessionReplay: { schemaVersion: 1, kind: 'session-replay', sessions: [{ id: sessionId, parentId: null, status: 'partial',
-          source: { fingerprint: 'a'.repeat(64) }, limits: [{ message: 'Synthetic evidence only.' }],
-          events: [{ id: 'demo-opening', sessionId, turnId: null, kind: 'message', role: 'user', label: 'User message',
-            timestamp: null, sourceLine: 1, body: 'Inspect the recorded session and its harness.', bodyStatus: 'included' }] }] } };
+      const pair = inspectedPairs.get(input.report);
+      const side = input.side === 'a' ? 'left' : 'right';
+      const retained = pair?.value[side];
+      const selectedPair = reports.get(input.report) ?? (input.report === 'demo-run' ? { left: 's6', right: 's1' }
+        : input.report === 'demo-saved' ? { left: 's4', right: 's1' } : undefined);
+      const rows = sessionRows();
+      const row = selected ? selected.vendor === input.client && selected
+        : rows.find(r => r.key === (input.key ?? selectedPair?.[side])) ?? pair?.rows?.[side === 'left' ? 0 : 1];
+      if (!row && !retained) throw new UiError(400, 'Choose a synthetic session.', 'invalid-session-selection');
+      const ref = `demo-inspect-${randomUUID()}`;
+      const run = retained ?? demoSessionRun(row);
       inspectionRuns.set(ref, run);
       inspections.set(ref, { ...presentSession(run, { title: row?.title ?? 'Synthetic session inspection' }), ref, savedAt: null,
         exportHref: `/reports/${ref}/export` });
@@ -485,13 +605,14 @@ export function createDemoProvider({ version = 'demo' } = {}) {
       if (!inspections.has(ref)) throw new UiError(404, 'Choose the synthetic session again.', 'not-found');
       return structuredClone(inspections.get(ref));
     },
-    async compareInspections({ left, right } = {}) {
+    async compareInspections({ left, right } = {}, control) {
       const a = inspectionRuns.get(left), b = inspectionRuns.get(right);
       if (!a || !b) throw new UiError(410, 'Choose both synthetic inspections again.', 'session-inspection-missing');
-      if (left === right || a.clientIdentity.client === b.clientIdentity.client && a.profile.profileName === b.profile.profileName)
+      if (left === right || a.clientIdentity.client === b.clientIdentity.client && a.profile.profileName === b.profile.profileName
+        && a.source.nativeSessionId === b.source.nativeSessionId)
         throw new UiError(400, 'Choose two different synthetic sessions.', 'duplicate-session-selection');
       const ref = `demo-pair-${randomUUID()}`;
-      inspectedPairs.set(ref, { value: compareAuditRuns(a, b), title: inspections.get(left).title });
+      inspectedPairs.set(ref, { value: compareAuditRuns(a, b, control), title: control?.taskAssociation?.taskId ?? inspections.get(left).title });
       return { ref };
     },
     async association({ left, right }) {
@@ -505,6 +626,14 @@ export function createDemoProvider({ version = 'demo' } = {}) {
     },
     async compareSessions({ left, right, sameTask, variables }) {
       if (!left || !right || left === right) throw new UiError(400, 'Choose two different sessions.', 'invalid-selection');
+      const rows = sessionRows();
+      if ([left, right].some(key => rows.find(row => row.key === key)?.vendor !== 'codex')) {
+        const [a, b] = await Promise.all([this.inspectSession({ key: left }), this.inspectSession({ key: right })]);
+        const result = await this.compareInspections({ left: a.ref, right: b.ref }, {
+          ...(sameTask ? { taskAssociation: { status: 'user-declared', taskId: sameTask } } : {}), declaredVariables: variables });
+        inspectedPairs.get(result.ref).rows = [left, right].map(key => rows.find(row => row.key === key));
+        return result;
+      }
       const ref = `demo-${randomUUID().slice(0, 8)}`;
       reports.set(ref, { left, right, sameTask: typeof sameTask === 'string' && sameTask.trim() ? sameTask.trim() : undefined, variables: Array.isArray(variables) ? variables : [] });
       return { ref };
@@ -629,22 +758,28 @@ export function createDemoProvider({ version = 'demo' } = {}) {
       const timeMinutes = advanced?.timeMinutes ?? 15;
       const outputMiB = advanced?.outputMiB ?? 8;
       const setup = advanced?.setup ?? [];
+      let preparedTask, setupMinutes, checkMinutes;
+      try {
+        preparedTask = requestTask(request);
+        setupMinutes = commandTimeoutMs(advanced?.setupTimeoutMinutes) / 60000;
+        checkMinutes = commandTimeoutMs(advanced?.checkTimeoutMinutes) / 60000;
+      } catch (error) { throw new UiError(400, error.message, 'invalid-run'); }
       const previewToken = blocked ? null : randomUUID();
       const result = { ready: !blocked, blocked, previewToken, simulated: true,
         summary: `2 parallel model runs · up to ${timeMinutes + 2} min`, limit: `${timeMinutes} minutes per side and ${timeMinutes + 2} minutes overall.`,
-        task, files: request.files ?? '',
+        task: preparedTask, files: request.files ?? '',
         runs: [{ side: 'a', profile: a, text: 'left side of the report · its usual Codex CLI · its own settings · ready' },
           { side: 'b', profile: b, text: 'right side of the report · its usual Codex CLI · its own settings · ready',
             ...(b === B ? { note: 'Codex Desktop is open in this profile. It keeps running; the run uses separate processes.' } : {}) }],
         where: [`Each profile gets its own copy of ${request.repository || '[repository]'} at ${request.commit || '[COMMIT]'}.`, 'Uncommitted edits and untracked or ignored files aren’t included. You have 3 uncommitted files.',
           'Preparing the copies leaves your folder and its Git index untouched.', 'That doesn’t limit what commands run during the task, or your checks, can affect outside the copy.'],
-        checks: valid.map(check => `${check.name || 'Check'}: ${check.command}`),
+        checks: valid.map(check => `${check.name || 'Check'}: ${check.command} (up to ${checkMinutes} min)`),
         limits: [`${timeMinutes} minutes per side and ${timeMinutes + 2} minutes overall.`, `Left permissions ${request.execution?.a?.permissionMode ?? 'workspace-write'} · right permissions ${request.execution?.b?.permissionMode ?? 'workspace-write'}. Output cap ${outputMiB} MiB per program.`,
           `Codex network access ${advanced?.networkAccess === false ? 'disabled' : 'enabled'}.`,
           advanced?.autonomous ? 'Codex runs without approval prompts in its sandbox.' : advanced?.approvalsReviewer === 'user'
             ? 'Codex asks you for approval.' : advanced?.approvalsReviewer === 'auto_review'
               ? 'Codex uses native automatic review.' : 'Codex uses the profile’s approval policy and reviewer.',
-          ...(setup.length ? [`Runs ${setup.length} setup command${setup.length === 1 ? '' : 's'} before the task.`] : [])],
+          ...setup.map(command => `Setup before each task: ${command.name}: ${command.command} (up to ${setupMinutes} min)`)],
         willDo: ['Run both tasks concurrently using each profile’s sign-in', ...(setup.length ? [`Run setup commands: ${setup.map(item => item.name || '(unnamed)').join(', ')}`] : []), 'Save the evidence and open the comparison report'],
         never: ['Changes, copies or activates profile settings', 'Signs in, or swaps in another profile if one fails', 'Closes your Codex windows'],
         cliCommand: 'xfx audit run --spec experiment.json' };

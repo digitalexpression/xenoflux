@@ -6,9 +6,10 @@ requires that link to establish a browser session. Running `xfx ui` again reopen
 the app; Ctrl+C stops its server. `xfx ui --demo` uses marked synthetic data and
 simulated actions without reading/changing profiles or clients.
 
-The app opens **Profiles**. The sidebar also opens **Sessions** and **Comparisons**.
-In Comparisons, choose **Use existing sessions**, **Run a new task** or
-**Choose two profiles**, or open **Saved reports** from the sidebar.
+The app opens **Comparisons**. Choose **Run a new task** under **Compare two
+setups on a task**. You can also **Use existing sessions** or **Choose two
+profiles** to compare their settings. The sidebar opens **Profiles**, **Sessions**
+and **Saved reports**.
 **Activity** opens current jobs and recent comparison records. The toolbar keeps
 Back, Forward and the current page's breadcrumb available across these journeys.
 Use the toolbar’s sidebar toggle to switch between icons and full navigation.
@@ -245,7 +246,10 @@ and pasted excerpts are excluded.
 
 ## Compare a task
 
-Choose a profile for each side and a repository, then describe one task. Both
+Choose a profile for each side and a repository, then describe one task.
+Optionally add acceptance criteria. For example, ask for a fix to a date parser
+and specify that it must reject invalid dates and keep the existing public API.
+Review the exact combined text both agents will receive. Both
 sides may use the same profile or different supported clients. Review the pinned
 commit, model/effort, permissions, limits and any setup/check commands before
 **Start 2 model runs**. Both sides run in parallel in separate copies of committed
@@ -258,18 +262,24 @@ starting** checks the preparation and shows the pinned source and setup differen
 Use **Hide matches** to focus on differences and unresolved values. Edit links
 return to the relevant section before requesting a fresh preview.
 
-No checks are selected automatically. Setup/check programs run outside the Codex
+No checks are selected automatically. Advanced settings let you set separate
+limits for setup commands and checks, from 1 to 60 whole minutes per command.
+Each defaults to one minute and is capped by the remaining time on that side.
+Setup/check programs run outside the Codex
 sandbox and can affect external files/services; select trusted commands. Network
 access is on by default for Codex and Copilot CLI comparison sandboxes. Use
 **Allow network access** to change that setting. Claude Code follows the profile's
 network and tool rules. Copilot enables its task sandbox when outbound access is
 off or the run is autonomous. Managed restrictions still apply.
 
-**Approvals** applies to both sides. Choose **Profile default**, **Ask me**,
+**Approvals** applies to both sides. The form starts with **Autonomous** when
+both permission modes allow it. A conflicting selection falls back to **Profile
+default** until you choose a policy yourself. Choose **Profile default**, **Ask me**,
 **Automatic review**, or **Autonomous**. Automatic review uses the client's native
 reviewer. Autonomous runs use the client's unattended permissions. Copilot CLI
 uses assisted review in Autonomous mode and declines decisions that still require
-a person. Answer requests from either side in Comparison progress.
+a person. A blocked side keeps the available evidence. Xenoflux does not widen
+permissions or retry. In assisted modes, answer requests from either side in Comparison progress.
 **Allow for this session** appears when
 the native request offers a session-scoped grant. Choose each side's permission
 mode separately, and use the profile default there when it conflicts with the
@@ -317,10 +327,27 @@ the list and recent records. Opening a record never resumes or retries model wor
 
 ## Inspect a session
 
-From **Sessions**, choose **Inspect** beside a Codex session, or choose
-**Choose a session by profile** for Codex, Claude Code or GitHub Copilot.
-Profiles also offers **Inspect sessions** with that profile selected. Listing
-Copilot history uses its CLI and existing sign-in. Inspection submits no model
+**Sessions** starts with recent Codex history. Open the profile count and choose
+**List sessions** to add recent Claude Code or GitHub Copilot records to this
+window. Copilot listing uses its CLI and existing sign-in. Use **Choose a
+session by profile** for a separate list, or **Inspect sessions** from Profiles.
+
+In **Orbit**, each planet groups sessions by project, profile, vendor, model or
+task. Pick a planet to focus it, then a dot to read a session. Lines connect
+matching indexed opening prompts where available. **List** shows the same
+results. Pick dates on the activity chart or use the calendar. The slider
+shows work through a date. Counts cover the sessions listed with dates.
+Other metrics average available values within each vendor and time period.
+
+Search titles and projects, or combine filters like `vendor:codex has:pair`.
+The reader loads a short Codex preview for the selected session. Excerpt search
+and detailed filters like `turns:>3` use loaded previews. **Search tools** can
+read up to 100 more Codex previews at a time. Missing values stay unknown.
+Press **/** to search, **J** or **K** to change sessions and **?** for help.
+Bookmarks, notes, saved searches and comparison links live in this tab.
+Export a report to keep its evidence.
+
+Choose **Inspect** for the selected session's evidence. This submits no model
 task and never resumes the session.
 
 The inspector shows coverage, the last recorded response, model and permission
@@ -363,8 +390,10 @@ the pair while you search or open other pages. **Compare…** continues to the p
 where you can also select both. Narrow windows show a compact comparison tray link
 with the selection count. The first selection is the left side and **Swap sides**
 reverses them.
-For different profiles/clients, use **Choose recent sessions by profile**, select
-each profile and **List recent sessions**. Changed context needs a fresh selection.
+Pick any two distinct sessions from one profile, different profiles or different
+vendors. Suggestions let you review a possible pair before comparing. Alternatively,
+use **Choose recent sessions by profile**, select each profile and **List recent
+sessions**. Changed context or an expired selection needs a fresh listing.
 Managed Copilot listing uses its first saved project or the profile's private workspace.
 History inspection starts no model task. Titles alone do not prove the same task.
 
@@ -378,8 +407,24 @@ so native histories are no longer needed. Raw transcripts remain private.
 
 ## Read and export a report
 
-Comparison reports stack the paired sections in narrow windows. **Grouped evidence**
-leads with completion, verification and coverage, then Run facts. Expand **Time and
+**Task result** shows what finished on each side and which checks ran. A completed
+main turn can coexist with unconfirmed delegated work. Missing completion evidence
+cannot tell you whether an agent is still running. Check results describe the
+captured files even when the exact end of the task is uncertain. Use **View code
+changes** for the diff, or follow **Observed differences** to paired evidence.
+
+Under **Your choices**, pick the **Implementation** and **Setup** separately.
+For example, choose A's code and B's setup. You can also choose neither, mark the
+evidence unclear or leave either choice undecided. Add a reason if useful and
+select **Save choices**. These preferences stay in your local Xenoflux store,
+separate from exported files. Reopening the same pair in the same order restores
+them. Saving does not apply code, change profiles or run a model.
+
+Comparison reports stack the paired sections in narrow windows. **Orbit comparison** connects
+the two sides through evidence such as the prompt, model and checks. Choose a
+field to see both values, then follow its link to inspect the source. Switch
+between **Overview**, **Differences** and **All evidence**. Unknown means the
+records cannot answer that question. Run facts summarizes the pair. Expand **Time and
 tokens**, **Outcome**, or **Conditions and coverage** for more detail. **Review** and **Export report**
 remain above the evidence. Technical session details stay in each side's **Details**.
 
@@ -403,6 +448,12 @@ turn observations, skills and compaction links. The two timelines remain indepen
 Cross-client effort and permission labels do not establish equivalent behavior.
 Unknown context, integrations and cache state remain explicit.
 
+Where the client supplies the evidence, inspect Codex model reroutes, Claude
+Code startup tools, skills, plugins, MCP status and compaction, or individual
+Copilot usage records. A startup entry establishes availability only. Claude
+main-loop and query counters overlap. Keep them separate. Copilot's latest
+request is only one observation. Missing child attribution stays unknown.
+
 Setup fingerprints cover setup recipes and native overrides, which can include
 the model. A different fingerprint alone cannot identify a harness change, and
 matching fingerprints do not establish full historical equality. Export and reopen
@@ -414,7 +465,7 @@ use the same interpretation of the retained evidence, without reading today's fi
 | Responses and replay | Recorded text, events, owned delegations, references and explicit gaps. Each side has its own order and elapsed-time origin. |
 | Assessment | Named check recipes, status, timing and retained output. Matching names alone do not establish equivalent checks; Inspect never reruns them. |
 | Time and tokens | Side-by-side counters with each client's measurement scope. Codex includes cached input in input and reasoning in output. Claude reports uncached input, cache reads and cache creation separately for the task submission. Its submission total adds those input counters and output when all four values are available. |
-| Outcome and code | Captured source-baseline-to-task-end changes, which may include setup. Ignored/unchanged/binary/oversized contents and fallback timing remain explicit. |
+| Outcome and code | New runs compare verified post-setup files with the task-end snapshot before checks. Possible test edits are flagged by path. Legacy source-based diffs can include setup. Missing, unsafe, binary or oversized changes have explicit limits. |
 
 In replay, **Open delegated session** follows a child; **Return to calling event**
 restores that side's event/search/scroll. Select an event for the inspector;
@@ -446,7 +497,34 @@ messages and tool content** is selected. Known-secret redaction cannot remove al
 private prose/code; inspect both files before sharing. A review's bound evidence
 cannot be silently stripped while retaining that review.
 
+After exporting a comparison, **Download interactive HTML** makes a separate
+offline summary with expandable evidence and selected measurements. It omits
+messages, notes and profile names. If you exported recorded message content,
+a separate download can include shortened prompt and reply excerpts from that
+JSON. Check excerpts for private information before sharing. Keep the JSON for
+reopening in Xenoflux.
+
 ## Request a review
+
+Choose **Review implementations** to ask one reviewer about the code. Check the
+profile, workspace, prompt and exact evidence before **Start review**. Candidate
+1 is A and candidate 2 is B. The input includes the task with any criteria and file rules,
+baseline lines in the redacted diffs, possible test edits, completion and runner
+checks when available. Check output is optional. This mode excludes transcripts,
+usage and setup labels. The evidence itself may still identify a setup. A warning
+appears when the selected reviewer shares a known client and profile ID with a side.
+
+With no selected checks, a reviewer can still compare the code. Correctness
+remains unverified. The review flags skipped checks after failures, missing or
+truncated output and ignored files whose contents are excluded.
+
+The candidate file is private and read-only. Native permissions can still allow
+the reviewer to access other files and tools, including the comparison saved
+next to the input folder. Inspect the preview for private
+content. Imported evidence can lack the private task or code. Missing evidence
+can limit the result to **Unclear**. Xenoflux checks citation references, while
+you judge the reasoning. Unsupported answers remain attributed text. A review
+never changes **Your choices**.
 
 From a comparison, choose **Review**, select a profile and its ordinary workspace,
 edit the prompt and choose the included content. **Preview review** shows frozen

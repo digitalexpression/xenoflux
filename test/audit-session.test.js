@@ -491,6 +491,9 @@ test('recursively corroborates agent identity and ownership, excludes inherited 
       session_id: rootSession, parent_thread_id: parent, source: { subagent: { thread_spawn: { parent_thread_id: child } } }, forked_from_id: child }),
     context(wrongParentTurn), rec('2026-10-15T10:00:13Z', 'token_usage_record', { thread_id: wrongParentChild, session_id: rootSession,
       turn_id: wrongParentTurn, root_turn_id: childTurn, total_token_usage: { input_tokens: 1 } })]);
+  const preview = await auditNativeSession(f.store, 'A', parent, { includeReplay: true, previewRootOnly: true });
+  assert.deepEqual(preview.sessionReplay.sessions.map(session => session.id), [parent]);
+  assert.equal(preview.coverage.agents, 'partial');
   const report = await auditNativeSession(f.store, 'A', parent, { includeReplay: true });
   const replayById = new Map(report.sessionReplay.sessions.map(session => [session.id, session]));
   assert.equal(replayById.get(parent).parentId, null);

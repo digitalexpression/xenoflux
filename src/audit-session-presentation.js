@@ -1,11 +1,26 @@
 import { presentSessionControls } from './audit-session-controls.js';
+import { canonicalAuditChecks } from './audit-explanation.js';
 import { presentRunExecution } from './audit-presentation.js';
 import { presentAgentMeasurements } from './audit-agent-measurements.js';
 import { presentWorkflowMeasurements } from './audit-workflow-measurements.js';
+import { presentProviderEvidence } from './audit-usage-presentation.js';
 import { nsToSourceIso, projectSkillSourceTime, sourceTimeNs } from './audit-source-time.js';
 
 const list = value => Array.isArray(value) ? value : [];
 const text = value => typeof value === 'string' && value ? value : null;
+
+// Pair the last response's input with the window from that very snapshot.
+// Cumulative counters, other agents, and the current model cannot fill gaps.
+function contextSamples(run) {
+  return list(run.usage?.observations).flatMap(sample => {
+    const inputTokens = sample?.last?.inputTokens, contextWindow = sample?.modelContextWindow;
+    if (sample?.disposition !== 'accepted' || !Number.isSafeInteger(inputTokens) || inputTokens < 0
+      || !Number.isSafeInteger(contextWindow) || contextWindow < 1) return [];
+    return [{ agentId: text(sample.agentId), turnId: text(sample.turnId), recordedAt: text(sample.recordedAt),
+      sourceLine: Number.isSafeInteger(sample.sourceLine) && sample.sourceLine > 0 ? sample.sourceLine : null,
+      inputTokens, contextWindow }];
+  });
+}
 
 function skillSourceReference(observation) {
   if (Number.isSafeInteger(observation.sourceLine) && observation.sourceLine > 0) return {
@@ -40,6 +55,8 @@ export function presentSession(run, { title = 'Session inspection' } = {}) {
   const replay = run.sessionReplay ?? null;
   const events = list(replay?.sessions).flatMap(session => session.events);
   const native = run.nativeReference ?? {};
+  const providerEvidence = presentProviderEvidence(run);
+  const checkCount = canonicalAuditChecks(run).length;
   const coverage = ['timeline', 'agents', 'skills', 'tools', 'mcp', 'hooks', 'usage', 'outcome'].flatMap(key => {
     if (key === 'skills' && (text(run.coverage?.skillInventory) || text(run.coverage?.skillUsage) || text(run.coverage?.skillInvocationTelemetry))) return [
       { name: 'Skill catalog', state: text(run.coverage.skillInventory) ?? 'unknown',
@@ -73,6 +90,9 @@ export function presentSession(run, { title = 'Session inspection' } = {}) {
     surface: imported && client !== 'codex' ? null : run.clientIdentity?.surface ?? (['cli', 'desktop'].includes(run.source?.client) ? run.source.client : null),
     readContext: context ? `${context.profileName ?? profile} · ${context.rootMode ?? 'root unknown'} · ${context.surface ?? 'surface unknown'} · ${context.executionLocation ?? 'location unknown'}` : null,
     execution: presentRunExecution(run), coverage, replay, ...presentSessionControls(run),
+    ...(providerEvidence.length ? { providerEvidence } : {}),
+    contextSamples: contextSamples(run), outcomeStatus: text(run.outcome?.status) ?? undefined,
+    ...(checkCount || run.coverage?.outcome === 'not-applicable' ? { checkCount } : {}),
     setupHref: ['codex', 'claude-code', 'copilot'].includes(client) && (context?.profileId || run.profile?.profileId)
       ? `/profiles/${encodeURIComponent(profile)}/setup?client=${encodeURIComponent(client)}` : null,
     workflow: { ...presentWorkflowMeasurements(run), ...(imported && !list(run.agents).length
@@ -93,6 +113,7 @@ export function presentSession(run, { title = 'Session inspection' } = {}) {
 }
 
 export function presentSessionHarness(run) {
-  const { settings, turns, skills, compactions, setupHref, mode, coverage } = presentSession(run);
-  return { settings, turns, skills, compactions, setupHref, mode, coverage };
+  const { settings, turns, skills, compactions, setupHref, mode, coverage, contextSamples, outcomeStatus, checkCount, providerEvidence } = presentSession(run);
+  return { settings, turns, skills, compactions, setupHref, mode, coverage, contextSamples, outcomeStatus, checkCount,
+    ...(providerEvidence ? { providerEvidence } : {}) };
 }

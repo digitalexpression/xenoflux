@@ -9,13 +9,14 @@ import { resourceKey } from './audit-profile-diff.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { presentAgentMeasurements } from './audit-agent-measurements.js';
-import { presentReportedUsage } from './audit-usage-presentation.js';
+import { finalCodexModel, presentReportedUsage } from './audit-usage-presentation.js';
 import { presentWorkflowMeasurements } from './audit-workflow-measurements.js';
 import { projectAuditFileInventory } from './audit-file-inventory.js';
 import { presentCheckRows } from './audit-check-presentation.js';
-import { projectAuditWorkspacePatch } from './audit-workspace-patch.js';
+import { IMPLEMENTATION_PATCH_BASIS, projectAuditWorkspacePatch } from './audit-workspace-patch.js';
 import { compareSessionControls } from './audit-session-controls.js';
 import { replaySpanTimestamps } from './audit-session-replay.js';
+import { summarizeRunCompletion, completionFactsText } from './audit-completion.js';
 
 const list = value => Array.isArray(value) ? value : [];
 const MAX_PRESENTED_STEPS = 80;
@@ -45,14 +46,13 @@ function knownCaptureFailures(run) {
 }
 
 /** Completion is distinct from check results and capture coverage. */
-export function presentRunExecution(run) {
-  if (knownCaptureFailures(run).some(failure => failure.text === CAPTURE_FAILURE_TEXT['startup-command-sandbox-unavailable']
-    || ['requested-permission-unconfirmed', 'requested-approval-reviewer-unconfirmed'].includes(failure.code))
-    || run?.status === 'not-started') return { state: 'not-started', text: 'Model task did not start' };
+export function presentRunExecution(run, facts = summarizeRunCompletion(run)) {
+  if (facts.mainTurn === 'not-started') return { state: 'not-started', text: 'Model task did not start' };
   if (nativeLimitReached(run)) return { state: 'failed', text: 'Native usage or rate limit reached' };
-  const native = freezeAuditComparisonEvidence(run ?? {}).verification?.nativeCompletion;
-  if (native === 'completed') return { state: 'completed', text: 'Model task completed' };
-  if (native === 'failed') return { state: 'failed', text: 'Model task failed or stopped' };
+  if (facts.mainTurn === 'completed' && facts.delegatedWork.state === 'unconfirmed')
+    return { state: 'partial', text: 'Main turn completed · delegated work unconfirmed' };
+  if (facts.mainTurn === 'completed') return { state: 'completed', text: 'Model task completed' };
+  if (facts.mainTurn === 'failed') return { state: 'failed', text: 'Model task failed or stopped' };
   return { state: 'unknown', text: 'Task completion not recorded' };
 }
 
@@ -196,6 +196,36 @@ function presentFinding(finding, names) {
     refs: { a: list(finding.left.evidenceRefs).length, b: list(finding.right.evidenceRefs).length } };
 }
 
+function reportBehaviorFindings(explanation, names) {
+  const titles = { 'editable-file-boundary': 'Editing scope', 'read-edit-sequence': 'Read and edit order' };
+  const observations = {
+    'in-boundary-edit-observed': 'The recorded edits with known paths are within the specified scope.',
+    'read-before-recorded-edit': 'A recorded read preceded a recorded edit.',
+    'read-after-recorded-edit': 'A recorded edit preceded a recorded read.',
+  };
+  return explanation.findings.flatMap(finding => {
+    if (finding.classification !== 'different' || !Object.hasOwn(titles, finding.rule)) return [];
+    const view = presentFinding(finding, names);
+    const evidence = ['left', 'right'].map(key => {
+      const refs = new Set(list(finding[key].evidenceRefs));
+      const actions = list(explanation.evidence[key]).filter(action => refs.has(action.id));
+      if (finding.rule === 'read-edit-sequence') actions.sort((a, b) => a.sourceLine - b.sourceLine);
+      return actions.slice(0, MAX_PRESENTED_STEPS).map(action => ({
+        id: action.id, text: stepText(action),
+        sourceLine: action.sourceLine ?? null,
+      }));
+    });
+    if (evidence.every(steps => !steps.length)) return [];
+    return [{ id: view.id, title: titles[finding.rule], note: view.caveat,
+      cells: view.cells.map((cell, index) => ({
+        ...cell,
+        text: observations[finding[index ? 'right' : 'left'].assertion] ?? cell.text,
+        steps: evidence[index],
+      })),
+    }];
+  });
+}
+
 /* ---------- Conditions and limits ---------- */
 
 const CONDITION = {
@@ -334,23 +364,30 @@ export function presentTaskEndPatch(run) {
   const snapshot = run?.workspace?.taskEnd;
   const patch = projectAuditWorkspacePatch(snapshot?.patchContent, {
     taskEndFingerprint: snapshot?.fingerprint, baselineFingerprint: snapshot?.baselineFingerprint, sourcePatchSha256: snapshot?.patchSha256,
+    captureComplete: snapshot?.captureComplete ?? null, timing: snapshot?.timing ?? null,
   });
   if (!patch) return { status: 'unavailable', text: null, note: 'Task-end patch unavailable: this capture did not retain patch content.', sourceCommit: null };
+  const isolated = patch.basis === IMPLEMENTATION_PATCH_BASIS;
   const reasons = {
     'recorded-content-not-included': 'Patch content was omitted from this export.',
     'binary-content': 'The captured patch contains binary data and cannot be shown as text.',
     'size-limit': 'The captured patch exceeds the 256 KiB text limit; no partial patch is shown.',
     'invalid-utf8': 'The captured patch is not valid UTF-8 text.',
     'unsafe-redaction': 'The captured patch could not be safely redacted.',
-    'no-changes': 'The captured patch contains no changes against the source baseline.',
+    'no-changes': isolated ? 'No tracked implementation changes between setup and task end.' : 'The captured patch contains no changes against the source baseline.',
     'source-baseline-unavailable': 'The source baseline for this patch is unavailable.',
+    'task-isolation-unavailable': 'Implementation changes could not be isolated from setup. The snapshot or task-end boundary is unverified.',
   };
-  return { status: patch.status === 'omitted' && patch.reason === 'no-changes' && patch.sourcePatchBytes === 0 ? 'unchanged' : patch.status,
+  const testEdits = patch.testPaths?.length ? ' Test-related files changed. Runner checks may include those edits.' : '';
+  return { status: patch.status === 'omitted' && patch.reason === 'no-changes' && (patch.isolatedPatchBytes ?? patch.sourcePatchBytes) === 0 ? 'unchanged' : patch.status,
     text: patch.status === 'available' ? patch.text : null,
     sourceCommit: patch.sourceBaseline?.commit ?? null,
+    ...(isolated ? { basis: patch.basis, testPaths: patch.testPaths ?? [] } : {}),
     note: patch.status === 'available'
-      ? `${snapshot.timing === 'after-process-fallback' ? 'Captured after the process ended; exact task-end timing is not established. ' : snapshot.timing !== 'task-end' || snapshot.captureComplete !== true ? 'Task-end capture boundary is unverified. ' : ''}${patch.captureProvenance === 'verified-retained-artifact' ? 'Added from a verified retained snapshot to this new report. ' : ''}Captured task-end patch against the source baseline; may include setup changes. Known secret patterns are redacted. Ignored file contents and unchanged source files are not included.`
-      : reasons[patch.reason] ?? `Patch content unavailable (${patch.reason ?? 'reason not recorded'}).` };
+      ? isolated
+        ? `Implementation patch from post-setup to task end. Diff context shows relevant baseline lines. Known secret patterns are redacted. Setup-only edits, check artifacts and ignored file contents are excluded.${testEdits}`
+        : `${snapshot.timing === 'after-process-fallback' ? 'Captured after the process ended; exact task-end timing is not established. ' : snapshot.timing !== 'task-end' || snapshot.captureComplete !== true ? 'Task-end capture boundary is unverified. ' : ''}${patch.captureProvenance === 'verified-retained-artifact' ? 'Added from a verified retained snapshot to this new report. ' : ''}Captured task-end patch against the source baseline; may include setup changes. Known secret patterns are redacted. Ignored file contents and unchanged source files are not included.`
+      : `${reasons[patch.reason] ?? `Patch content unavailable (${patch.reason ?? 'reason not recorded'}).`}${testEdits}` };
 }
 
 export function presentComparison(value, { title, reviews, sameTaskLabel } = {}) {
@@ -362,9 +399,11 @@ export function presentComparison(value, { title, reviews, sameTaskLabel } = {})
     a: left.profile?.profileName ?? value.selection?.left?.profileName ?? 'Left',
     b: right.profile?.profileName ?? value.selection?.right?.profileName ?? 'Right',
   };
-  const executions = [left, right].map(presentRunExecution);
+  const completion = [left, right].map(run => summarizeRunCompletion(run));
+  const executions = [left, right].map((run, index) => presentRunExecution(run, completion[index]));
   const notStarted = executions.every(item => item.state === 'not-started');
   const completed = executions.every(item => item.state === 'completed');
+  const delegationUnconfirmed = completion.some(item => item.delegatedWork.state === 'unconfirmed');
   if (names.a === names.b) { names.a = `${names.a} (left)`; names.b = `${names.b} (right)`; }
   const nativeClient = run => run.clientIdentity?.client ?? run.nativeReference?.client ?? run.profile?.client ?? null;
   const clientText = (key, run) => ({ 'claude-code': 'Claude Code CLI', copilot: 'GitHub Copilot CLI' }[nativeClient(run)]
@@ -389,7 +428,8 @@ export function presentComparison(value, { title, reviews, sameTaskLabel } = {})
     const auto = nativeClient(run) === 'copilot' && (settings?.requested?.model === 'auto' || settings?.confirmed?.model === 'auto'
       || settings?.observed?.route === 'auto' || list(run.usage?.observations).some(row => row.auto === true));
     const autoTurns = auto ? list(run.turns).map(turn => {
-      const models = list(run.usage?.observations).filter(row => row.turnId === turn.turnId).map(row => row.model);
+      const models = list(run.usage?.observations).filter(row => row.turnId === turn.turnId
+        && row.agentId === turn.agentId && row.attribution !== 'child' && row.phase !== 'startup').map(row => row.model);
       if (turn.model) models.push(turn.model);
       if (!models.some(Boolean) && settings?.observed?.model && turn.turnId === run.nativeReference?.turnId) models.push(settings.observed.model);
       return { turnId: turn.turnId, models: [...new Set(models.filter(model => model && model !== 'auto'))] };
@@ -416,7 +456,10 @@ export function presentComparison(value, { title, reviews, sameTaskLabel } = {})
       return values.length > 1 ? `Multiple recorded: ${values.join(', ')}` : values[0] ?? null;
     };
     const observed = run.settingsEvidence?.observed;
-    const actualModel = root?.model ?? run.source?.model ?? observed?.model ?? nativeValue('model') ?? run.capture?.effectiveSettings?.model;
+    const finalModel = finalCodexModel(run);
+    const actualModel = finalModel === undefined
+      ? root?.model ?? run.source?.model ?? observed?.model ?? nativeValue('model') ?? run.capture?.effectiveSettings?.model
+      : finalModel;
     const actualEffort = root?.reasoningEffort ?? run.source?.reasoningEffort ?? observed?.reasoningEffort ?? nativeValue('effort') ?? run.capture?.effectiveSettings?.reasoningEffort;
     const selected = run.profile?.execution ?? run.comparisonConditions?.requestedExecution;
     const requested = run.nativeControls?.configured ?? {};
@@ -564,7 +607,7 @@ export function presentComparison(value, { title, reviews, sameTaskLabel } = {})
       a: leftClaude ? '—' : tokenText(leftTokens?.[key]), b: rightClaude ? '—' : tokenText(rightTokens?.[key]) })) : []),
     ...(leftClaude || rightClaude ? CLAUDE_TOKENS.map(([key, name]) => ({ name: `Claude ${name} tokens`,
       basis: 'provider-submission',
-      scope: { a: leftClaude ? 'Claude task submission' : '—', b: rightClaude ? 'Claude task submission' : '—' },
+      scope: { a: leftClaude ? reportedUsage.a.scope : '—', b: rightClaude ? reportedUsage.b.scope : '—' },
       a: leftClaude ? tokenText(leftClaude[key]) : '—', b: rightClaude ? tokenText(rightClaude[key]) : '—',
       ...(key === 'total' ? { caveat: 'Sum of the reported input, cache read, cache creation and output counters for this submission.' } : {}) })) : []),
     { name: 'Total for the whole workflow', scope: { a: 'Whole workflow', b: 'Whole workflow' },
@@ -651,19 +694,21 @@ export function presentComparison(value, { title, reviews, sameTaskLabel } = {})
     replay: { a: left.sessionReplay ?? null, b: right.sessionReplay ?? null },
     attempt: {
       title: notStarted ? 'Neither model task started' : completed ? 'Both model tasks completed'
-        : executions.some(item => item.state === 'failed') ? 'One or both model tasks failed or stopped' : 'Task completion is incomplete or unknown',
+        : executions.some(item => item.state === 'failed') ? 'One or both model tasks failed or stopped'
+          : delegationUnconfirmed ? 'Delegated work completion is unconfirmed' : 'Task completion is incomplete or unknown',
       text: notStarted ? 'This attempt has no model work to compare. Actions, agent claims and model token usage are unavailable because the tasks did not start.'
         : completed ? 'Completion is recorded for both profiles. Verification checks and evidence coverage are separate from task completion.'
           : 'Read the per-profile task states before interpreting the findings and measurements.',
       notStarted,
       cells: executions.map((item, index) => ({ side: index ? 'b' : 'a', profile: index ? names.b : names.a,
-        ...item, detail: knownCaptureFailures(index ? right : left).map(failure => failure.text).join(' ') })),
+        ...item, detail: [...knownCaptureFailures(index ? right : left).map(failure => failure.text),
+          ...completionFactsText(completion[index]).slice(1)].join(' ') })),
     },
     association: { ...associationView(explanation.conditions.taskAssociation, sameTaskLabel),
       ...(notStarted && explanation.conditions.taskAssociation?.status === 'recorded'
         ? { text: 'The same task was prepared for both profiles; neither model task started.' } : {}) },
     counts: countLabels(findings),
-    summaryLine: `${noChecks ? 'No checks selected' : notStarted ? 'Checks skipped because the tasks did not start' : noResults ? 'Checks selected, results unavailable' : 'Check results recorded'} · ${review.reviewed ? 'Review attached' : 'No review'}`,
+    summaryLine: `${noChecks ? 'No checks selected' : notStarted ? 'Checks skipped because the tasks did not start' : noResults ? 'Checks selected, results unavailable' : 'Check results recorded'} · ${review.reviewed ? 'Rating attached' : 'No attached rating'}`,
     conditions: { rows: differing, allRows: rows,
       scopeNote: (rows.some(row => row.name === 'Main-session model') ? 'Main-session models come from the retained root turns.'
         : 'Model and reasoning effort summarize recorded turns across the captured actors. Root values are shown separately.')
@@ -672,6 +717,7 @@ export function presentComparison(value, { title, reviews, sameTaskLabel } = {})
       footer: `${same} same · ${differing.length} different${unknown ? ` · ${unknown} unresolved` : ''}`,
       all: rows.map(row => ({ label: row.name, value: row.a === row.b ? `${row.a} on both` : `${names.a}: ${row.a} · ${names.b}: ${row.b}` })) },
     limits,
+    behaviorFindings: reportBehaviorFindings(explanation, names),
     findings: shown, moreFindings: { text: `View all findings · ${more.length} more that the records can’t show or compare`, items: more },
     evidence: { rows: [
       { name: 'Referenced steps', a: evidenceCounts[0] ? plural(evidenceCounts[0], 'distinct referenced step') : 'No referenced action steps to show',
@@ -776,6 +822,8 @@ export function comparisonSummaryLines(report) {
   const row = text => `  ${text}`;
   const labelOf = label => LABEL_TEXT[label];
   return {
+    completion: [report.attempt.title, report.attempt.text,
+      ...report.attempt.cells.map(cell => `- ${cell.profile}: ${cell.text}. ${cell.detail}`)],
     conditions: [
       `${report.a.profile} (${report.a.client}, ${report.a.time}) vs ${report.b.profile} (${report.b.client}, ${report.b.time}).`,
       ...(report.sessionControls ? [

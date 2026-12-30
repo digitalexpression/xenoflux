@@ -1,13 +1,14 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router';
 import { ApiError, apiGet, apiPost } from '@/api/client';
-import type { ExportPlan, ExportResult } from '@/api/types';
+import type { ExportPlan, ExportResult, Report } from '@/api/types';
 import { StatusBadge } from '@/components/badges';
 import { Loading, LoadError, Page, PageTitle, useInfo } from '@/components/layout';
 import { ErrorPanel, InfoNotice, SimulatedNote, WarningAlert } from '@/components/notices';
 import { Button } from '@/components/ui/button';
+import { downloadOfflineReport } from '@/lib/offline-report';
 import { useResource } from '@/lib/useResource';
-import { CopyButton } from './Report';
+import { CopyButton } from '@/components/copy-button';
 
 export function Export() {
   const { ref = '' } = useParams();
@@ -24,9 +25,11 @@ function ExportView({ reportRef: ref, prepareReview }: { reportRef: string; prep
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<ExportResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [offline, setOffline] = useState<'idle' | 'working' | 'started' | 'failed'>('idle');
   const contentId = useId();
   const saved = useRef<HTMLDivElement>(null);
   const data = plan.data;
+  const comparison = info?.mode === 'engine' && data && !data.href?.startsWith('/sessions/');
   useEffect(() => { if (result) saved.current?.focus(); }, [result]);
 
   async function save() {
@@ -34,6 +37,25 @@ function ExportView({ reportRef: ref, prepareReview }: { reportRef: string; prep
     try { setResult(await apiPost<ExportResult>(`/api/reports/${encodeURIComponent(ref)}/export`, { includeContent, includeReplayContent, prepareReview })); }
     catch (reason) { setError(reason instanceof ApiError ? reason.message : String(reason)); }
     finally { setBusy(false); }
+  }
+
+  async function downloadSummary(excerpts = false) {
+    if (!result || !comparison || offline === 'working') return;
+    setOffline('working');
+    try {
+      // Read the just-exported JSON, so the HTML has the same disclosure
+      // boundary even when the original sessions have since changed.
+      const frozen = result.recentId
+        ? await apiPost<{ ref:string }>('/api/reports/recent/' + encodeURIComponent(result.recentId) + '/open') : null;
+      const reportRef = frozen?.ref ?? result.reviewPacketRef;
+      if (!reportRef) throw new Error('Saved evidence unavailable');
+      const report = await apiGet<Report>(`/api/reports/${encodeURIComponent(reportRef)}`);
+      if (!saved.current) return;
+      downloadOfflineReport(report, excerpts && includeReplayContent && !!data?.replayAvailable);
+      setOffline('started');
+    } catch {
+      setOffline('failed');
+    }
   }
 
   return (
@@ -105,6 +127,18 @@ function ExportView({ reportRef: ref, prepareReview }: { reportRef: string; prep
                   {result.reviewPacketFingerprint ? <p className="hint">Review packet fingerprint: <span className="font-mono">{result.reviewPacketFingerprint}</span>. The packet matches this exported content choice.</p> : null}
                   <div className="flex flex-wrap gap-2"><CopyButton text={result.folder} label="Copy folder location" />
                     {result.reviewPacketRef ? <Link className="btn btn-primary" to={`/reports/${encodeURIComponent(result.reviewPacketRef)}/reviews`}>Return to this review packet</Link> : <Link className="btn" to={data.href ?? `/reports/${encodeURIComponent(ref)}`}>Back to the report</Link>}</div>
+                  {comparison && (result.recentId || result.reviewPacketRef) && <>
+                    <p className="hint">Explore the comparison offline in a separate HTML download. It shows clients, condition matches and run facts. The default download omits profile names, messages, file paths and tool content.</p>
+                    <Button busy={offline === 'working'} busyLabel="Preparing summary…" onClick={() => void downloadSummary()}>
+                      Download interactive HTML
+                    </Button>
+                    {includeReplayContent && data.replayAvailable && <>
+                      <p className="hint">Optional excerpts can contain private text and code. Check the file before sharing it.</p>
+                      <Button disabled={offline === 'working'} onClick={() => void downloadSummary(true)}>Download HTML with message excerpts</Button>
+                    </>}
+                    {offline === 'started' && <p className="hint">Download requested for Xenoflux-session-comparison.html.</p>}
+                    {offline === 'failed' && <p role="alert" className="hint">Couldn’t create the HTML summary. Both saved files are still available. Try the download again.</p>}
+                  </>}
                 </div>
               ) : <Button variant="primary" busy={busy} busyLabel="Saving…" onClick={() => void save()}>{prepareReview ? 'Prepare review packet' : 'Export'}</Button>}
             </aside>

@@ -19,6 +19,7 @@ export function Reviews() {
   const info = useInfo();
   const view = useResource(() => apiGet<ReviewsView>(`/api/reports/${encodeURIComponent(ref)}/reviews`), ref);
   const data = view.data?.ref === ref ? view.data : undefined;
+  const implementation = searchParams.get('implementation') === '1' && info?.mode !== 'demo';
   const [submission, setSubmission] = useState<unknown>(null);
   const [fileName, setFileName] = useState('');
   const [preview, setPreview] = useState<ReviewPreviewView | null>(null);
@@ -97,15 +98,15 @@ export function Reviews() {
       {taskId ? <PageTitle breadcrumb={data ? [{ label: 'Comparisons', to: '/comparisons' }, { label: data.title, to: `/reports/${encodeURIComponent(ref)}` }, { label: 'Reviews' }] : undefined}
         title="Reviews" subtitle="Reconnect to the saved review task and its frozen comparison." /> : data ? <PageTitle breadcrumb={[{ label: 'Comparisons', to: '/comparisons' }, { label: data.title, to: base }, { label: 'Reviews' }]} title="Reviews"
           actions={<Link className="btn" to={`${base}/export`}>Export report</Link>}
-          subtitle="Reviews are attributed annotations tied to this report’s frozen evidence. Xenoflux never judges results itself or fills in ratings." /> : null}
+          subtitle={implementation ? 'Ask a separate AI reviewer to compare the changes against the task and available evidence.' : 'Reviews are attributed annotations tied to this report’s frozen evidence. Xenoflux never judges results itself or fills in ratings.'} /> : null}
       {data && !taskId ? <nav className="session-facets" aria-label="Review sections">
-        {data.reviewOptions ? <a href="#start-review">Review task</a> : null}
+        {data.reviewOptions ? <a href="#start-review">{implementation ? 'Implementation review' : 'Review task'}</a> : null}
         {(data.canPrepare || data.canImport) && info?.mode !== 'demo' ? <a href="#external-reviews">External review</a> : null}
         <a href="#attached-reviews">Attached ratings</a>
       </nav> : null}
-      {data?.reviewOptions || taskId ? <ReviewTaskPanel key={ref} refId={ref} title={data?.title ?? 'Review task'}
+      {data?.reviewOptions || taskId ? <ReviewTaskPanel key={`${ref}:${implementation}`} refId={ref} title={data?.title ?? 'Review task'}
         options={data?.reviewOptions ?? { profiles: [], workspaces: [], prompt: '', includeRecordedContent: false, defaults: { timeoutMs: null } }}
-        tasks={data?.reviewTasks ?? []} demo={info?.mode === 'demo'} /> : null}
+        tasks={data?.reviewTasks ?? []} demo={info?.mode === 'demo'} implementation={implementation} /> : null}
       {data && !taskId ? (
         <>
           {(data.canPrepare || data.canImport) && info?.mode !== 'demo' ? <section id="external-reviews" tabIndex={-1} className="review-external" aria-labelledby="external-review-title"><h2 id="external-review-title" className="text-heading">External review</h2>

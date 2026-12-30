@@ -38,7 +38,7 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
  }
  if(m.method==='turn/start'){
    reply({turn:{id:turnId}});
-   if((m.params.approvalPolicy??'never')==='never'||process.argv[2]==='auto_review')
+   if(process.argv[2]!=='forced-request'&&((m.params.approvalPolicy??'never')==='never'||process.argv[2]==='auto_review'))
      return send({method:'turn/completed',params:{threadId,turn:{id:turnId,status:'completed'}}});
    return send({id:'native-approval',method:'item/commandExecution/requestApproval',params:{threadId,turnId,itemId,startedAtMs:1,
      command:'printf exact-marker',cwd:process.cwd(),availableDecisions:['accept','acceptForSession','decline']}});
@@ -58,6 +58,20 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
     commit: 'HEAD', checks: [], execution: { a: { permissionMode: 'read-only' }, b: { permissionMode: 'read-only' } }, advanced: { approvalsReviewer: 'user' } },
   messages: async () => (await readFile(wire, 'utf8')).trim().split('\n').map(JSON.parse) };
 }
+
+test('a permission request during autonomous work retains the reason without a prompt or retry', async t => {
+  const f = await fixture(t, 'forced-request');
+  const preview = await f.service.runPreview({ ...f.input, advanced: { autonomous: true } });
+  const started = await f.service.startRun({ previewToken: preview.previewToken });
+  const done = await waitFor(() => f.service.run(started), run => run.state !== 'running');
+  assert.deepEqual(done.pendingRequests, []);
+  const wire = await f.messages();
+  assert.equal(wire.filter(row => row.method === 'turn/start').length, 2);
+  assert.ok(wire.every(row => row.id !== 'native-approval'));
+  for (const column of done.columns) assert.match(column.completion.join(' '), /needed human input/);
+  const report = await f.app.provider.report({ ref: 'e.' + started.id });
+  for (const side of report.attempt.cells) assert.match(side.detail, /needed human input/);
+});
 
 test('comparison freezes user approval routing, answers exact requests once, and retains native confirmation', async t => {
   const f = await fixture(t, 'user');

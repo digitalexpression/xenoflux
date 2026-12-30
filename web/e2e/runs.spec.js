@@ -75,6 +75,32 @@ test('review discloses parallel execution, approval routing, and network access'
   expect(app.calls.captures).toEqual([]);
 });
 
+test('preparation defaults to autonomous, shows the exact task text, and keeps criteria and command limits on return', async ({ page, app }) => {
+  await page.getByRole('link', { name: 'Run a new task' }).click();
+  const approvals = page.getByRole('combobox', { name: 'Approvals', exact: true });
+  const criteria = page.getByRole('textbox', { name: 'Acceptance criteria (optional)' });
+  await expect(approvals).toHaveValue('autonomous');
+  await page.getByRole('textbox', { name: 'What should both profiles do?' }).fill('Inspect the disposable fixture.');
+  await criteria.fill('README stays unchanged.');
+  await page.getByRole('button', { name: 'Add a check command' }).click();
+  await page.getByLabel('Name', { exact: true }).fill('smoke');
+  await page.getByLabel('Command you already use').fill('true');
+  await page.getByRole('button', { name: /min per run/ }).click();
+  await page.getByRole('spinbutton', { name: 'Time per check (minutes)' }).fill('10');
+  await page.getByRole('button', { name: 'Review before starting' }).click();
+  await expect(page.locator('blockquote')).toHaveText('Inspect the disposable fixture.\n\nAcceptance criteria:\nREADME stays unchanged.');
+  await expect(page.getByText('smoke: true (up to 10 min)')).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Execution limits' }).getByText(/run without approval prompts/)).toBeVisible();
+  await page.getByRole('link', { name: 'Edit checks and limits' }).click();
+  await expect(criteria).toHaveValue('README stays unchanged.');
+  await approvals.selectOption({ label: 'Profile default' });
+  await page.getByRole('button', { name: 'Review before starting' }).click();
+  await expect(page.getByRole('region', { name: 'Execution limits' }).getByText(/profile’s approval policy/)).toBeVisible();
+  await page.getByRole('link', { name: 'Edit checks and limits' }).click();
+  await expect(approvals).toHaveValue('');
+  expect(app.calls.captures).toEqual([]);
+});
+
 for (const side of ['first', 'second']) test(`preserves the ${side} profile chosen on the earliest form frame`, async ({ page, app }) => {
   const chosen = side === 'first' ? 'strict-review' : 'baseline';
   await page.evaluate(({ side, chosen }) => {
